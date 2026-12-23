@@ -14,8 +14,31 @@ cargo build --release
 .\target\release\mozzie.exe
 ```
 
-The PowerShell session selects MSVC. The Phase 2 executable recovers pending
+The PowerShell session selects MSVC. The Phase 3 executable recovers pending
 changes, reports the bridge version and exits. It does not apply a profile.
+
+## Core behavior
+
+Profiles live in %APPDATA%\Mozzie\profiles.toml. Executable names must be
+unique, ignoring ASCII case. Unset options leave settings alone. Background
+suggestions never close an application.
+
+Journal::open returns a usable session after individual restore failures.
+Inspect failures() after opening or retrying. Present each reason to the
+player. Discard only a selected failure ID with discard_failure after explicit
+confirmation. This forgets the record without changing Windows. Refresh the
+list after retrying because IDs expire. An unreadable or malformed journal
+or a lock conflict still prevents opening.
+
+The rolling window covers 60 seconds on one swap chain. Its lows use 1000
+divided by the mean milliseconds of the slowest 1% or 0.1% of intervals,
+rounding the sample count up. Benchmark captures count submissions in a
+60-second interval and reject loss. Start a separate capture after approval
+and successful application. The comparison reports signed FPS differences.
+
+Diagnosis uses a 15% timing margin, at least 95% utilization for a GPU
+classification and below 90% for a CPU classification. These are heuristics.
+With no matched CPU work and GPU busy samples, report an inconclusive result.
 
 ## Native boundary
 

@@ -5,10 +5,11 @@ applying reversible, user-approved tuning.
 
 ## Current status
 
-Phases 1 and 2 provide a Rust workspace and a C++17 Windows backend. The
+Phase 3 adds profile storage, background-app suggestions, frame statistics,
+benchmark comparisons and diagnosis rules to the Windows backend. The
 executable checks for pending changes, restores them when possible, prints
-the native bridge version and exits. The desktop interface, game profiles,
-diagnosis and before-and-after benchmarks are still planned.
+the native bridge version and exits. The desktop interface is planned for
+Phase 4. No profile runs automatically.
 
 ## Build
 

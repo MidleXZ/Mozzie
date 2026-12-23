@@ -87,6 +87,7 @@ enum Entry {
 impl Entry {
     fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Monitor(_, a, _), Self::Monitor(_, b, _)) => a == b,
             (Self::Priority(a, _), Self::Priority(b, _))
             | (Self::Affinity(a, _), Self::Affinity(b, _)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
@@ -196,11 +197,21 @@ impl Entry {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct RestoreFailure {
+    pub id: u64,
+    pub entry: String,
+    pub reason: String,
+    index: usize,
+}
+
 /// Exclusive write-ahead log. Only this module may call native setters.
 pub struct Session {
     _lock: File,
     path: PathBuf,
     entries: Vec<Entry>,
+    failures: Vec<RestoreFailure>,
+    next_id: u64,
 }
 
 impl Session {
@@ -230,8 +241,10 @@ impl Session {
             _lock: lock,
             path,
             entries,
+            failures: Vec::new(),
+            next_id: 0,
         };
-        session.restore_all()?;
+        session.recover();
         Ok(session)
     }
 
@@ -250,13 +263,28 @@ impl Session {
         let Some(entry) = Entry::snapshot(action)? else {
             return Ok(false);
         };
+        if self
+            .failures
+            .iter()
+            .any(|f| self.entries[f.index].same_target(&entry))
+        {
+            return Err("Resolve the pending restore for this setting first.".into());
+        }
+        self.commit_entry(entry, Entry::apply)
+    }
+
+    fn commit_entry(
+        &mut self,
+        entry: Entry,
+        apply: impl FnOnce(&Entry) -> Result<(), cxx::Exception>,
+    ) -> NativeResult<bool> {
         self.entries.push(entry);
         if let Err(e) = self.save(&self.entries) {
             self.entries.pop();
             return Err(e);
         }
         let index = self.entries.len() - 1;
-        if let Err(e) = self.entries[index].apply() {
+        if let Err(e) = apply(&self.entries[index]) {
             // Single Windows setters fail without committing a change. Never
             // overwrite a concurrent edit after a failed precondition check.
             let cleanup = if matches!(self.entries[index], Entry::Monitor(..)) {
@@ -265,6 +293,7 @@ impl Session {
                 self.discard(index)
             };
             if let Err(undo) = cleanup {
+                self.record_failure(index, undo.to_string());
                 return Err(format!("{e}. Recovery still pending: {undo}").into());
             }
             return Err(e.into());
@@ -278,6 +307,12 @@ impl Session {
             self.entries.insert(index, removed);
             return Err(error);
         }
+        self.failures.retain(|f| f.index != index);
+        for f in &mut self.failures {
+            if f.index > index {
+                f.index -= 1;
+            }
+        }
         Ok(())
     }
 
@@ -286,25 +321,81 @@ impl Session {
         self.discard(index)
     }
 
-    pub fn restore_all(&mut self) -> NativeResult<()> {
-        let mut failures = Vec::new();
-        for i in (0..self.entries.len()).rev() {
+    pub fn failures(&self) -> &[RestoreFailure] {
+        &self.failures
+    }
+
+    /// Forget only the selected failed operation, without changing Windows.
+    pub fn discard_failure(&mut self, id: u64) -> NativeResult<()> {
+        let index = self
+            .failures
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or("Expired restore selection")?
+            .index;
+        self.discard(index)
+    }
+
+    fn record_failure(&mut self, index: usize, reason: String) {
+        self.next_id += 1;
+        self.failures.push(RestoreFailure {
+            id: self.next_id,
+            index,
+            reason,
+            entry: format!("{:?}", self.entries[index]),
+        });
+    }
+
+    pub fn apply_group(&mut self, actions: Vec<ApprovedChange>) -> NativeResult<usize> {
+        let start = self.entries.len();
+        for action in actions {
+            if let Err(error) = self.apply_approved(action) {
+                self.recover_from(start, Entry::restore);
+                if self.entries.len() > start {
+                    return Err(
+                        format!("{error}. Rollback incomplete. Review pending restores.").into(),
+                    );
+                }
+                return Err(error);
+            }
+        }
+        Ok(self.entries.len() - start)
+    }
+
+    fn recover(&mut self) {
+        self.recover_from(0, Entry::restore);
+    }
+
+    fn recover_from(&mut self, start: usize, mut restore: impl FnMut(&Entry) -> NativeResult<()>) {
+        self.failures.retain(|f| f.index < start);
+        for i in (start..self.entries.len()).rev() {
             // If a newer change failed, preserve its dependency chain but
             // still restore unrelated settings, including the ETW session.
             if self.entries[i + 1..]
                 .iter()
                 .any(|e| e.same_target(&self.entries[i]))
             {
+                self.record_failure(i, "Waiting for a newer change to this setting.".into());
                 continue;
             }
-            if let Err(e) = self.restore_at(i) {
-                failures.push(format!("Entry {}: {e}", i + 1));
+            if let Err(e) = restore(&self.entries[i]).and_then(|()| self.discard(i)) {
+                self.record_failure(i, e.to_string());
             }
         }
-        if failures.is_empty() {
+    }
+
+    pub fn restore_all(&mut self) -> NativeResult<()> {
+        self.recover();
+        if self.failures.is_empty() {
             Ok(())
         } else {
-            Err(failures.join(". ").into())
+            Err(self
+                .failures
+                .iter()
+                .map(|f| format!("{}: {}", f.entry, f.reason))
+                .collect::<Vec<_>>()
+                .join(". ")
+                .into())
         }
     }
 
@@ -316,9 +407,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // A failed restore stays in the journal for the next launch.
-        if let Err(error) = self.restore_all() {
-            eprintln!("Mozzie restore pending: {error}");
-        }
+        self.recover();
     }
 }
 

@@ -129,3 +129,92 @@ fn live_trace() -> NativeResult<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn external_power_change_opens_with_discardable_failure() -> NativeResult<()> {
+    let dir = sandbox();
+    let active = ffi::active_scheme()?;
+    let mut other = [
+        PowerPlan::Balanced,
+        PowerPlan::HighPerformance,
+        PowerPlan::UltimatePerformance,
+    ]
+    .into_iter()
+    .map(PowerPlan::guid)
+    .filter(|g| *g != active);
+    let s = Session::open_at(dir.clone())?;
+    s.save(&[Entry::Power(Change {
+        previous: other.next().unwrap().into(),
+        requested: other.next().unwrap().into(),
+    })])?;
+    drop(s);
+    let mut s = Session::open_at(dir.clone())?;
+    assert_eq!(s.failures().len(), 1);
+    assert!(s.failures()[0].reason.contains("externally"));
+    let stale = s.failures()[0].id;
+    assert!(s.restore_all().is_err());
+    assert!(s.discard_failure(stale).is_err());
+    s.discard_failure(s.failures()[0].id)?;
+    assert!(s.failures().is_empty());
+    assert_eq!(fs::read_to_string(&s.path)?, "[]");
+    assert_eq!(ffi::active_scheme()?, active);
+    drop(s);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn traces_are_independent_by_name() {
+    let trace = |name: &str| {
+        Entry::Monitor(
+            ProcessId { pid: 1, created: 1 },
+            name.into(),
+            Change {
+                previous: false,
+                requested: true,
+            },
+        )
+    };
+    assert!(!trace("a").same_target(&trace("b")));
+    assert!(trace("a").same_target(&trace("a")));
+}
+
+#[test]
+fn writes_before_apply_and_undoes_in_reverse() -> NativeResult<()> {
+    let dir = sandbox();
+    let mut s = Session::open_at(dir.clone())?;
+    let path = s.path.clone();
+    for (i, entry) in [
+        Entry::GameMode(Change {
+            previous: -1,
+            requested: 1,
+        }),
+        Entry::Timer(Change {
+            previous: false,
+            requested: true,
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.commit_entry(entry, |entry| {
+            let saved: Vec<Entry> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved.len(), i + 1);
+            assert_eq!(
+                serde_json::to_value(&saved[i]).unwrap(),
+                serde_json::to_value(entry).unwrap()
+            );
+            Ok(())
+        })?;
+    }
+    let mut order = Vec::new();
+    s.recover_from(0, |entry| {
+        order.push(matches!(entry, Entry::Timer(_)));
+        Ok(())
+    });
+    assert_eq!(order, [true, false]);
+    assert_eq!(fs::read_to_string(path)?, "[]");
+    drop(s);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
