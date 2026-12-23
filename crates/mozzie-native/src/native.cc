@@ -3,6 +3,7 @@
 #include <mmsystem.h>
 #include <objbase.h>
 #include <mutex>
+#include <shellapi.h>
 
 namespace mozzie {
 u32 bridge_version() { return 2; }
@@ -21,8 +22,20 @@ rust::String active_scheme() {
     return guid_text(*ptr);
 }
 
-rust::Vec<rust::String> installed_schemes() {
-    rust::Vec<rust::String> result;
+static std::wstring friendly_name(const GUID &guid) {
+    DWORD bytes{};
+    auto code = PowerReadFriendlyName(nullptr, &guid, nullptr, nullptr, nullptr, &bytes);
+    if (code != ERROR_MORE_DATA)
+        check(code, "PowerReadFriendlyName size");
+    std::vector<wchar_t> name(bytes / sizeof(wchar_t) + 1);
+    check(PowerReadFriendlyName(nullptr, &guid, nullptr, nullptr,
+                                reinterpret_cast<BYTE *>(name.data()), &bytes),
+          "PowerReadFriendlyName");
+    return name.data();
+}
+
+rust::Vec<Scheme> installed_schemes() {
+    rust::Vec<Scheme> result;
     for (ULONG i = 0;; ++i) {
         GUID guid{};
         DWORD size = sizeof(guid);
@@ -31,16 +44,76 @@ rust::Vec<rust::String> installed_schemes() {
         if (code == ERROR_NO_MORE_ITEMS)
             return result;
         check(code, "PowerEnumerate");
-        result.push_back(guid_text(guid));
+        result.push_back(Scheme{guid_text(guid), utf8(friendly_name(guid).c_str())});
     }
 }
 
-void change_scheme(rust::Str old, rust::Str next) {
+static GUID parse_scheme(rust::Str next) {
     GUID guid{};
     auto text = wide(next);
     if (text.size() != 38 || text.front() != L'{' || FAILED(CLSIDFromString(text.c_str(), &guid)) ||
         guid_text(guid) != rust::String(next.data(), next.size()))
         throw std::runtime_error("Invalid scheme GUID");
+    return guid;
+}
+
+bool can_create_scheme() {
+    auto status = PowerSettingAccessCheckEx(ACCESS_CREATE_SCHEME, nullptr, KEY_WRITE);
+    if (status == ERROR_ACCESS_DENIED && !elevated())
+        return false;
+    check(status, "Check power plan creation access");
+    return true;
+}
+
+rust::String fresh_guid() {
+    GUID id{};
+    if (FAILED(CoCreateGuid(&id)))
+        throw std::runtime_error("Cannot allocate power plan ID");
+    return guid_text(id);
+}
+
+void duplicate_ultimate(rust::Str destination, bool elevate) {
+    parse_scheme(destination);
+    wchar_t directory[MAX_PATH]{};
+    auto length = GetSystemDirectoryW(directory, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        fail("GetSystemDirectory");
+    auto exe = std::wstring(directory) + L"\\powercfg.exe";
+    // This is the source template only. Installed plans have their own IDs.
+    auto args = L"/duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 " +
+                wide(destination).substr(1, 36);
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = elevate ? L"runas" : L"open";
+    info.lpFile = exe.c_str();
+    info.lpParameters = args.c_str();
+    info.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&info))
+        fail("Launch powercfg");
+    Handle child(info.hProcess, CloseHandle);
+    DWORD code{};
+    if (WaitForSingleObject(child.get(), INFINITE) != WAIT_OBJECT_0 ||
+        !GetExitCodeProcess(child.get(), &code))
+        fail("Wait for powercfg");
+    check(code, "powercfg /duplicatescheme");
+}
+
+void delete_created_scheme(rust::Str destination) {
+    auto id = parse_scheme(destination);
+    auto text = guid_text(id);
+    for (const auto &scheme : installed_schemes()) {
+        if (scheme.guid != text)
+            continue;
+        if (active_scheme() == text || _wcsicmp(friendly_name(id).c_str(), L"Ultimate Performance"))
+            throw std::runtime_error("Created plan is active or renamed. Removal skipped.");
+        check(PowerDeleteScheme(nullptr, &id), "Remove created power plan");
+        return;
+    }
+}
+
+void change_scheme(rust::Str old, rust::Str next) {
+    auto guid = parse_scheme(next);
     expect(active_scheme() == rust::String(old.data(), old.size()));
     check(PowerSetActiveScheme(nullptr, &guid), "PowerSetActiveScheme");
 }

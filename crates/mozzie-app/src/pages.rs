@@ -21,7 +21,76 @@ fn choose<T: Copy + PartialEq>(
         }
     });
 }
+fn fallback(profile: &Profile, missing: &n::MissingPlan) -> Option<Profile> {
+    let mut remaining = profile.clone();
+    remaining.power = None;
+    let apply = "Apply other changes";
+    let result = rfd::MessageDialog::new()
+        .set_title("Power plan unavailable")
+        .set_description(format!("{missing}\n\nApply the other changes for this boost only? Your saved profile will stay unchanged.\n\n{}",description(&remaining)))
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(apply.into(), "Cancel boost".into()))
+        .show();
+    let accepted = result == rfd::MessageDialogResult::Ok
+        || result == rfd::MessageDialogResult::Custom(apply.into());
+    (accepted && remaining != Profile::default()).then_some(remaining)
+}
+
+pub(super) fn apply_boost(
+    journal: &mut Journal,
+    profile: &Profile,
+    game: &n::ForegroundGame,
+    manual: bool,
+) -> n::NativeResult<Option<usize>> {
+    let mut approved = profile.clone();
+    if manual {
+        if let Some(plan) = approved.power {
+            if plan.find(&n::installed_schemes()?).is_none() {
+                let Some(rest) = fallback(&approved, &n::MissingPlan(plan)) else {
+                    return Ok(None);
+                };
+                approved = rest;
+            }
+        }
+        for change in description(&approved).lines() {
+            if !confirm(
+                "Apply manual change?",
+                &format!(
+                    "Apply {change} to {} (PID {})? Mozzie restores changes on exit.",
+                    game.name, game.id.pid
+                ),
+            ) {
+                return Ok(None);
+            }
+        }
+    }
+    match journal.apply_approved(&approved, game) {
+        Ok(count) => Ok(Some(count)),
+        Err(error) => {
+            let Some(missing) = error.downcast_ref::<n::MissingPlan>() else {
+                return Err(error);
+            };
+            let Some(rest) = fallback(&approved, missing) else {
+                return Ok(None);
+            };
+            journal.apply_approved(&rest, game).map(Some)
+        }
+    }
+}
+
 impl App {
+    fn create_ultimate(&mut self) -> n::NativeResult<()> {
+        let elevate = !n::can_create_scheme()?;
+        let access = if elevate {
+            "Windows requires administrator rights. Allow a UAC prompt for this powercfg action only?"
+        } else {
+            "Run powercfg with your current permissions?"
+        };
+        if confirm("Create Ultimate Performance?", &format!("{access}\n\nMozzie will duplicate the Ultimate Performance template without activating it. Restore all, game exit or Mozzie exit removes the copy.")) {
+            self.status = self.journal.create_ultimate_approved(elevate)?;
+        }
+        Ok(())
+    }
+
     fn approve(&mut self) -> bool {
         let p = &self.library.boost;
         let Some(g) = &self.run.game else {
@@ -31,19 +100,12 @@ impl App {
             self.status = "Select at least one profile change first.".into();
             return false;
         }
-        for change in description(p).lines() {
-            if !confirm(
-                "Apply manual change?",
-                &format!(
-                    "Apply {change} to {} (PID {})? Mozzie restores changes on exit.",
-                    g.name, g.id.pid
-                ),
-            ) {
-                return false;
+        match apply_boost(&mut self.journal, p, g, true) {
+            Ok(None) => {
+                self.status = "Boost cancelled. No changes applied.".into();
+                false
             }
-        }
-        match self.journal.apply_approved(p, g) {
-            Ok(n) => {
+            Ok(Some(n)) => {
                 self.run.applied = true;
                 self.status = format!("Applied {n} changes.");
                 true
@@ -69,19 +131,31 @@ impl App {
                 TEXT,
             );
             ui.label("Choose the changes to apply to every detected game. Unchecked settings stay unchanged.");
-            let mut plans = vec![
-                (Plan::Balanced, "Balanced"),
-                (Plan::HighPerformance, "High performance"),
-            ];
-            if p.power == Some(Plan::UltimatePerformance)
-                || n::installed_schemes().is_ok_and(|v| {
-                    v.iter()
-                        .any(|g| g == n::PowerPlan::UltimatePerformance.guid())
-                })
-            {
-                plans.push((Plan::UltimatePerformance, "Ultimate performance"));
+            ui.subheading("Power plan");
+            ui.radio(&mut p.power, None, "Leave unchanged");
+            match n::installed_schemes() {
+                Ok(schemes) => {
+                    for plan in Plan::ALL {
+                        if plan.find(&schemes).is_some() {
+                            ui.radio(&mut p.power, Some(plan), plan.name());
+                        } else {
+                            let title = format!("{} - Not available on this PC", plan.name());
+                            ui.add_enabled(false, |ui| ui.radio(&mut p.power, Some(plan), &title));
+                        }
+                    }
+                    if Plan::UltimatePerformance.find(&schemes).is_none()
+                        && ui.button("Create Ultimate Performance").clicked()
+                    {
+                        if let Err(e) = self.create_ultimate() {
+                            self.status = e.to_string();
+                        }
+                        ui.ctx.request_relayout();
+                    }
+                }
+                Err(e) => {
+                    ui.secondary(&format!("Power plans unavailable: {e}"));
+                }
             }
-            choose(ui, "Power plan", &mut p.power, &plans);
             choose(
                 ui,
                 "Process priority",
@@ -265,15 +339,12 @@ fn description(p: &Profile) -> String {
 }
 
 fn current_values(ui: &mut Ui, id: Option<n::ProcessId>) {
-    let power = n::active_scheme().ok().map(|guid| {
-        [
-            n::PowerPlan::Balanced,
-            n::PowerPlan::HighPerformance,
-            n::PowerPlan::UltimatePerformance,
-        ]
-        .into_iter()
-        .find(|plan| plan.guid().eq_ignore_ascii_case(&guid))
-        .map_or(guid, |plan| format!("{plan:?}"))
+    let power = n::active_scheme().ok().and_then(|guid| {
+        n::installed_schemes()
+            .ok()?
+            .into_iter()
+            .find(|s| s.guid == guid)
+            .map(|s| s.name)
     });
     let priority = id.and_then(|id| n::priority(id).ok()).map(|v| match v {
         0x20 => "Normal",

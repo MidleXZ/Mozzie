@@ -6,7 +6,10 @@ fn queries_current_process_and_hardware() -> NativeResult<()> {
     let id = identify(std::process::id())?;
     assert!(processes()?.iter().any(|p| p.id == id));
     assert!(cpu_sample()?.frequency > 0);
-    assert!(installed_schemes()?.contains(&active_scheme()?));
+    let active = active_scheme()?;
+    assert!(installed_schemes()?
+        .iter()
+        .any(|p| p.guid == active && !p.name.is_empty()));
     assert!(matches!(game_mode()?, -1..=1));
     assert_ne!(priority(id)?, 0);
     if let Ok(mask) = affinity(id) {

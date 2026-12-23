@@ -3,6 +3,7 @@
 #include <cstdint>
 
 namespace mozzie {
+struct Scheme;
 struct ProcessId;
 struct ForegroundGame;
 struct ProcessInfo;
@@ -26,7 +27,11 @@ Sensor nvidia_readings(std::uint32_t index);
 Sensor amd_readings(std::uint32_t index);
 rust::Vec<GpuEngine> gpu_engines(std::uint32_t pid);
 rust::String active_scheme();
-rust::Vec<rust::String> installed_schemes();
+rust::Vec<Scheme> installed_schemes();
+bool can_create_scheme();
+rust::String fresh_guid();
+void duplicate_ultimate(rust::Str destination, bool elevate);
+void delete_created_scheme(rust::Str destination);
 std::uint32_t priority(ProcessId id);
 std::uint64_t affinity(ProcessId id);
 std::uint64_t physical_mask(ProcessId id);

@@ -10,6 +10,11 @@ mod ffi {
         created: u64,
     }
     #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Scheme {
+        guid: String,
+        name: String,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
     struct ForegroundGame {
         id: ProcessId,
         name: String,
@@ -80,7 +85,11 @@ mod ffi {
         fn amd_readings(index: u32) -> Result<Sensor>;
         fn gpu_engines(pid: u32) -> Result<Vec<GpuEngine>>;
         fn active_scheme() -> Result<String>;
-        fn installed_schemes() -> Result<Vec<String>>;
+        fn installed_schemes() -> Result<Vec<Scheme>>;
+        fn can_create_scheme() -> Result<bool>;
+        fn fresh_guid() -> Result<String>;
+        fn duplicate_ultimate(destination: &str, elevate: bool) -> Result<()>;
+        fn delete_created_scheme(destination: &str) -> Result<()>;
         fn priority(id: ProcessId) -> Result<u32>;
         fn affinity(id: ProcessId) -> Result<u64>;
         fn physical_mask(id: ProcessId) -> Result<u64>;
@@ -100,11 +109,11 @@ mod ffi {
 }
 
 pub use ffi::{
-    active_scheme, adapters, affinity, amd_readings, bridge_version, cpu_sample, elevated,
-    foreground_game, game_mode, gpu_engines, identify, installed_schemes, nvidia_readings,
-    physical_mask, poll_frames, priority, processes, request_window_close, same_process,
-    timer_active, Adapter, CpuSample, ForegroundGame, FrameBatch, GpuEngine, Present, ProcessId,
-    ProcessInfo, Sensor,
+    active_scheme, adapters, affinity, amd_readings, bridge_version, can_create_scheme, cpu_sample,
+    elevated, foreground_game, game_mode, gpu_engines, identify, installed_schemes,
+    nvidia_readings, physical_mask, poll_frames, priority, processes, request_window_close,
+    same_process, timer_active, Adapter, CpuSample, ForegroundGame, FrameBatch, GpuEngine, Present,
+    ProcessId, ProcessInfo, Scheme, Sensor,
 };
 
 #[cfg(test)]

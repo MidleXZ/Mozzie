@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 pub type NativeResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PowerPlan {
     Balanced,
     HighPerformance,
@@ -13,13 +13,51 @@ pub enum PowerPlan {
 }
 
 impl PowerPlan {
-    pub fn guid(self) -> &'static str {
+    pub const ALL: [Self; 3] = [
+        Self::Balanced,
+        Self::HighPerformance,
+        Self::UltimatePerformance,
+    ];
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Balanced => "{381B4222-F694-41F0-9685-FF5BB260DF2E}",
-            Self::HighPerformance => "{8C5E7FDA-E8BF-4A96-9A85-A6E23A8C635C}",
-            Self::UltimatePerformance => "{E9A42B02-D5DF-448D-AA00-03F14749EB61}",
+            Self::Balanced => "Balanced",
+            Self::HighPerformance => "High Performance",
+            Self::UltimatePerformance => "Ultimate Performance",
         }
     }
+    pub fn find(self, schemes: &[ffi::Scheme]) -> Option<&ffi::Scheme> {
+        schemes
+            .iter()
+            .find(|s| s.name.trim().eq_ignore_ascii_case(self.name()))
+    }
+    fn resolve(self, schemes: &[ffi::Scheme], active: &str) -> Result<String, MissingPlan> {
+        let current = schemes
+            .iter()
+            .find(|s| s.guid == active && s.name.trim().eq_ignore_ascii_case(self.name()));
+        current
+            .or_else(|| self.find(schemes))
+            .map(|s| s.guid.clone())
+            .ok_or(MissingPlan(self))
+    }
+}
+
+#[derive(Debug)]
+pub struct MissingPlan(pub PowerPlan);
+impl std::fmt::Display for MissingPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is not installed on this PC.", self.0.name())
+    }
+}
+impl std::error::Error for MissingPlan {}
+
+fn valid_guid(id: &str) -> bool {
+    id.len() == 38
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            0 => b == b'{',
+            37 => b == b'}',
+            9 | 14 | 19 | 24 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +115,7 @@ impl<T: PartialEq> Change<T> {
 #[derive(Debug, Serialize, Deserialize)]
 enum Entry {
     Power(Change<String>),
+    CreatedUltimate(String),
     Priority(#[serde(with = "Identity")] ProcessId, Change<u32>),
     Affinity(#[serde(with = "Identity")] ProcessId, Change<u64>),
     GameMode(Change<i32>),
@@ -88,6 +127,7 @@ impl Entry {
     fn label(&self) -> String {
         match self {
             Self::Power(_) => "Power plan".into(),
+            Self::CreatedUltimate(_) => "Created Ultimate Performance plan".into(),
             Self::Priority(id, _) => format!("Process priority (PID {})", id.pid),
             Self::Affinity(id, _) => format!("CPU affinity (PID {})", id.pid),
             Self::GameMode(_) => "Windows Game Mode".into(),
@@ -113,13 +153,10 @@ impl Entry {
             Self::Affinity(_, c) => c.requested != 0 && c.requested & c.previous == c.requested,
             Self::GameMode(c) => (-1..=1).contains(&c.previous) && (0..=1).contains(&c.requested),
             Self::Timer(c) | Self::Monitor(_, _, c) => !c.previous && c.requested,
-            Self::Power(c) => [
-                PowerPlan::Balanced,
-                PowerPlan::HighPerformance,
-                PowerPlan::UltimatePerformance,
-            ]
-            .iter()
-            .any(|p| p.guid() == c.requested),
+            Self::Power(c) => {
+                valid_guid(&c.previous) && valid_guid(&c.requested) && c.previous != c.requested
+            }
+            Self::CreatedUltimate(id) => valid_guid(id) && id.starts_with("{4D5A"),
         };
         if !valid {
             return Err("Invalid journal values. Recovery refused.".into());
@@ -127,7 +164,7 @@ impl Entry {
         Ok(())
     }
 
-    fn snapshot(action: ApprovedChange) -> NativeResult<Option<Self>> {
+    fn snapshot(action: ApprovedChange, schemes: &[ffi::Scheme]) -> NativeResult<Option<Self>> {
         macro_rules! capture {
             ($old:expr, $new:expr) => {{
                 let previous = $old;
@@ -143,11 +180,9 @@ impl Entry {
         }
         Ok(Some(match action {
             ApprovedChange::Power(plan) => {
-                let guid = plan.guid();
-                if !ffi::installed_schemes()?.iter().any(|s| s == guid) {
-                    return Err("The selected power scheme is not installed.".into());
-                }
-                Self::Power(capture!(ffi::active_scheme()?, guid.to_owned()))
+                let active = ffi::active_scheme()?;
+                let guid = plan.resolve(schemes, &active)?;
+                Self::Power(capture!(active, guid))
             }
             ApprovedChange::Priority(id, level) => {
                 let old = ffi::priority(id)?;
@@ -178,6 +213,7 @@ impl Entry {
 
     fn apply(&self) -> Result<(), cxx::Exception> {
         match self {
+            Self::CreatedUltimate(id) => ffi::duplicate_ultimate(id, false),
             Self::Power(c) => ffi::change_scheme(&c.previous, &c.requested),
             Self::Priority(id, c) => ffi::change_priority(*id, c.previous, c.requested),
             Self::Affinity(id, c) => ffi::change_affinity(*id, c.previous, c.requested),
@@ -190,6 +226,7 @@ impl Entry {
     fn restore(&self) -> NativeResult<()> {
         self.validate()?;
         match self {
+            Self::CreatedUltimate(id) => Ok(ffi::delete_created_scheme(id)?),
             Self::Power(c) => c.undo(ffi::active_scheme()?, |a, b| ffi::change_scheme(a, b)),
             Self::Priority(id, _) | Self::Affinity(id, _) if !ffi::same_process(*id)? => Ok(()),
             Self::Priority(id, c) => c.undo(ffi::priority(*id)?, |a, b| {
@@ -271,7 +308,20 @@ impl Session {
 
     /// Returns false for a no-op. A failed write cannot reach the native setter.
     pub fn apply_approved(&mut self, action: ApprovedChange) -> NativeResult<bool> {
-        let Some(entry) = Entry::snapshot(action)? else {
+        let schemes = if matches!(action, ApprovedChange::Power(_)) {
+            ffi::installed_schemes()?
+        } else {
+            vec![]
+        };
+        self.apply_with_catalog(action, &schemes)
+    }
+
+    fn apply_with_catalog(
+        &mut self,
+        action: ApprovedChange,
+        schemes: &[ffi::Scheme],
+    ) -> NativeResult<bool> {
+        let Some(entry) = Entry::snapshot(action, schemes)? else {
             return Ok(false);
         };
         if self
@@ -282,6 +332,36 @@ impl Session {
             return Err("Resolve the pending restore for this setting first.".into());
         }
         self.commit_entry(entry, Entry::apply)
+    }
+
+    /// Only called after confirmation of this specific creation and any UAC prompt.
+    pub fn create_ultimate_approved(&mut self, elevate: bool) -> NativeResult<String> {
+        let plan = PowerPlan::UltimatePerformance;
+        let schemes = ffi::installed_schemes()?;
+        if plan.find(&schemes).is_some() {
+            return Err("Ultimate Performance is already installed.".into());
+        }
+        if !self.failures.is_empty() {
+            return Err("Resolve pending restores first.".into());
+        }
+        if !elevate && !ffi::can_create_scheme()? {
+            return Err("Creating this plan requires administrator approval.".into());
+        }
+        let mut id = ffi::fresh_guid()?;
+        // Namespace newly allocated IDs so recovery never deletes a stock plan.
+        id.replace_range(1..5, "4D5A");
+        if schemes.iter().any(|s| s.guid == id) {
+            return Err("Duplicate destination ID.".into());
+        }
+        self.commit_entry(Entry::CreatedUltimate(id.clone()), |_| {
+            ffi::duplicate_ultimate(&id, elevate)
+        })?;
+        let installed = ffi::installed_schemes()?;
+        let created = installed
+            .iter()
+            .find(|s| s.guid == id)
+            .ok_or("Windows did not publish the new power plan.")?;
+        Ok(format!("Added {} ({id}).", created.name))
     }
 
     fn commit_entry(
@@ -298,7 +378,10 @@ impl Session {
         if let Err(e) = apply(&self.entries[index]) {
             // Single Windows setters fail without committing a change. Never
             // overwrite a concurrent edit after a failed precondition check.
-            let cleanup = if matches!(self.entries[index], Entry::Monitor(..)) {
+            let cleanup = if matches!(
+                self.entries[index],
+                Entry::Monitor(..) | Entry::CreatedUltimate(_)
+            ) {
                 self.restore_at(index)
             } else {
                 self.discard(index)
@@ -366,9 +449,24 @@ impl Session {
     }
 
     pub fn apply_group(&mut self, actions: Vec<ApprovedChange>) -> NativeResult<usize> {
+        let schemes = if actions
+            .iter()
+            .any(|a| matches!(a, ApprovedChange::Power(_)))
+        {
+            ffi::installed_schemes()?
+        } else {
+            vec![]
+        };
+        self.apply_group_with_catalog(actions, &schemes)
+    }
+    fn apply_group_with_catalog(
+        &mut self,
+        actions: Vec<ApprovedChange>,
+        schemes: &[ffi::Scheme],
+    ) -> NativeResult<usize> {
         let start = self.entries.len();
         for action in actions {
-            if let Err(error) = self.apply_approved(action) {
+            if let Err(error) = self.apply_with_catalog(action, schemes) {
                 self.recover_from(start, Entry::restore);
                 if self.entries.len() > start {
                     return Err(

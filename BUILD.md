@@ -56,8 +56,12 @@ includes the creation time. Missing or reused PIDs need no process rollback.
 Profiles can request Normal, Above Normal and High. A previous Idle or Below
 Normal class can be restored. Realtime is rejected in both directions.
 
-Only installed scheme GUIDs are selectable. A duplicated Ultimate plan with
-a custom GUID is not inferred from its display name. Affinity is unavailable
+Installed plans are matched by friendly name, ignoring ASCII case. Boost
+records the actual source and destination GUIDs. A missing plan can be
+skipped for one run after approval. Creating Ultimate Performance checks
+Windows creation access, asks before running powercfg, and journals the
+destination before duplication. Restore removes only the inactive copy
+with its original name. Affinity is unavailable
 on multi-group systems. Game Mode uses the existing current-user GameBar key
 and restores an absent value by deleting only that value. Windows may ignore
 this preference. The timer flag tracks Mozzie's own 1 ms request, not global

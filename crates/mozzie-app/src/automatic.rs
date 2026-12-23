@@ -58,8 +58,12 @@ impl App {
         {
             return;
         }
-        match self.journal.apply_approved(profile, game) {
-            Ok(count) => {
+        match pages::apply_boost(&mut self.journal, profile, game, false) {
+            Ok(None) => {
+                self.stopped.stop(game.id);
+                self.status = "Boost cancelled. No changes applied.".into();
+            }
+            Ok(Some(count)) => {
                 self.run.applied = true;
                 self.status = format!("Boost started for {} ({count} changes).", game.name);
             }

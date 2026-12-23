@@ -20,6 +20,9 @@ impl Journal {
     pub fn restore_all(&mut self) -> NativeResult<()> {
         self.0.restore_all()
     }
+    pub fn create_ultimate_approved(&mut self, elevate: bool) -> NativeResult<String> {
+        self.0.create_ultimate_approved(elevate)
+    }
     pub fn start_monitor(&mut self, game: &ForegroundGame) -> NativeResult<bool> {
         self.0.apply_approved(ApprovedChange::Monitor(game.id))
     }

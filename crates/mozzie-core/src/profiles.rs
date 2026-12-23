@@ -1,5 +1,5 @@
 use crate::NativeResult;
-use mozzie_native::{ApprovedChange, PowerPlan, Priority, ProcessId};
+use mozzie_native::{ApprovedChange, Priority, ProcessId};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -7,12 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Plan {
-    Balanced,
-    HighPerformance,
-    UltimatePerformance,
-}
+pub use mozzie_native::PowerPlan as Plan;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Level {
     Normal,
@@ -34,11 +29,7 @@ impl Profile {
     pub fn changes(&self, id: ProcessId) -> Vec<ApprovedChange> {
         let mut actions = Vec::new();
         if let Some(plan) = self.power {
-            actions.push(ApprovedChange::Power(match plan {
-                Plan::Balanced => PowerPlan::Balanced,
-                Plan::HighPerformance => PowerPlan::HighPerformance,
-                Plan::UltimatePerformance => PowerPlan::UltimatePerformance,
-            }));
+            actions.push(ApprovedChange::Power(plan));
         }
         if let Some(level) = self.priority {
             actions.push(ApprovedChange::Priority(

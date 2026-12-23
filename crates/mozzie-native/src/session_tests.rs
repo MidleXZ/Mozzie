@@ -134,18 +134,11 @@ fn live_trace() -> NativeResult<()> {
 fn external_power_change_opens_with_discardable_failure() -> NativeResult<()> {
     let dir = sandbox();
     let active = ffi::active_scheme()?;
-    let mut other = [
-        PowerPlan::Balanced,
-        PowerPlan::HighPerformance,
-        PowerPlan::UltimatePerformance,
-    ]
-    .into_iter()
-    .map(PowerPlan::guid)
-    .filter(|g| *g != active);
+    let mut other = [ffi::fresh_guid()?, ffi::fresh_guid()?].into_iter();
     let s = Session::open_at(dir.clone())?;
     s.save(&[Entry::Power(Change {
-        previous: other.next().unwrap().into(),
-        requested: other.next().unwrap().into(),
+        previous: other.next().unwrap(),
+        requested: other.next().unwrap(),
     })])?;
     drop(s);
     let mut s = Session::open_at(dir.clone())?;
@@ -311,4 +304,44 @@ fn readable_labels() {
             "Frame monitor (PID 45)"
         ]
     );
+}
+
+#[test]
+fn duplicated_plan_resolves_by_friendly_name() -> NativeResult<()> {
+    let guid = ffi::fresh_guid()?;
+    let plan = PowerPlan::UltimatePerformance;
+    let schemes = [ffi::Scheme {
+        guid: guid.clone(),
+        name: "Ultimate performance".into(),
+    }];
+    assert_eq!(plan.resolve(&schemes, "")?, guid);
+    Entry::Power(Change {
+        previous: ffi::fresh_guid()?,
+        requested: guid,
+    })
+    .validate()?;
+    Ok(())
+}
+
+#[test]
+fn missing_plan_leaves_no_changes() -> NativeResult<()> {
+    let dir = sandbox();
+    let mut session = Session::open_at(dir.clone())?;
+    let before = (ffi::active_scheme()?, ffi::timer_active()?);
+    let err = session
+        .apply_group_with_catalog(
+            vec![
+                ApprovedChange::Power(PowerPlan::UltimatePerformance),
+                ApprovedChange::Timer1ms,
+            ],
+            &[],
+        )
+        .unwrap_err();
+    assert!(err.is::<MissingPlan>());
+    assert!(err.to_string().contains("Ultimate Performance"));
+    assert_eq!(session.pending(), 0);
+    assert_eq!(before, (ffi::active_scheme()?, ffi::timer_active()?));
+    drop(session);
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }

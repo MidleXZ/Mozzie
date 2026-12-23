@@ -18,7 +18,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={}/lib", dst.display());
     println!("cargo:rustc-link-lib=static=mozzie_native_impl");
     for lib in [
-        "powrprof", "winmm", "dxgi", "advapi32", "ole32", "pdh", "psapi",
+        "shell32", "powrprof", "winmm", "dxgi", "advapi32", "ole32", "pdh", "psapi",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }
