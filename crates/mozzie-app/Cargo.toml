@@ -1,0 +1,13 @@
+[package]
+name = "mozzie-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mozzie"
+path = "src/main.rs"
+
+[dependencies]
+mozzie-core = { path = "../mozzie-core" }
+mozzie-native = { path = "../mozzie-native" }
