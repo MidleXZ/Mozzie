@@ -85,6 +85,16 @@ enum Entry {
 }
 
 impl Entry {
+    fn label(&self) -> String {
+        match self {
+            Self::Power(_) => "Power plan".into(),
+            Self::Priority(id, _) => format!("Process priority (PID {})", id.pid),
+            Self::Affinity(id, _) => format!("CPU affinity (PID {})", id.pid),
+            Self::GameMode(_) => "Windows Game Mode".into(),
+            Self::Timer(_) => "1 ms timer request".into(),
+            Self::Monitor(id, _, _) => format!("Frame monitor (PID {})", id.pid),
+        }
+    }
     fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Monitor(_, a, _), Self::Monitor(_, b, _)) => a == b,
@@ -202,6 +212,7 @@ pub struct RestoreFailure {
     pub id: u64,
     pub entry: String,
     pub reason: String,
+    pub can_discard: bool,
     index: usize,
 }
 
@@ -325,14 +336,19 @@ impl Session {
         &self.failures
     }
 
-    /// Forget only the selected failed operation, without changing Windows.
+    /// Only failed heads can be discarded. Stop any surviving trace first.
     pub fn discard_failure(&mut self, id: u64) -> NativeResult<()> {
         let index = self
             .failures
             .iter()
-            .find(|f| f.id == id)
+            .find(|f| f.id == id && f.can_discard)
             .ok_or("Expired restore selection")?
             .index;
+        if matches!(self.entries[index], Entry::Monitor(..)) {
+            self.entries[index]
+                .restore()
+                .map_err(|e| format!("Trace may still be running. Journal entry retained. {e}"))?;
+        }
         self.discard(index)
     }
 
@@ -342,7 +358,10 @@ impl Session {
             id: self.next_id,
             index,
             reason,
-            entry: format!("{:?}", self.entries[index]),
+            entry: self.entries[index].label(),
+            can_discard: !self.entries[index + 1..]
+                .iter()
+                .any(|e| e.same_target(&self.entries[index])),
         });
     }
 

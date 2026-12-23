@@ -66,6 +66,7 @@ mod ffi {
         fn processes() -> Result<Vec<ProcessInfo>>;
         fn identify(pid: u32) -> Result<ProcessId>;
         fn same_process(id: ProcessId) -> Result<bool>;
+        fn request_window_close(id: ProcessId) -> Result<()>;
         fn cpu_sample() -> Result<CpuSample>;
         fn adapters() -> Result<Vec<Adapter>>;
         fn nvidia_readings(index: u32) -> Result<Sensor>;
@@ -94,8 +95,8 @@ mod ffi {
 pub use ffi::{
     active_scheme, adapters, affinity, amd_readings, bridge_version, cpu_sample, game_mode,
     gpu_engines, identify, installed_schemes, nvidia_readings, physical_mask, poll_frames,
-    priority, processes, timer_active, Adapter, CpuSample, FrameBatch, GpuEngine, Present,
-    ProcessId, ProcessInfo, Sensor,
+    priority, processes, request_window_close, timer_active, Adapter, CpuSample, FrameBatch,
+    GpuEngine, Present, ProcessId, ProcessInfo, Sensor,
 };
 
 #[cfg(test)]

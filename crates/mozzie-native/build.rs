@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rustc-link-lib=user32");
     assert_eq!(std::env::var("TARGET").unwrap(), "x86_64-pc-windows-msvc");
     for path in ["CMakeLists.txt", "src", "include"] {
         println!("cargo:rerun-if-changed={path}");

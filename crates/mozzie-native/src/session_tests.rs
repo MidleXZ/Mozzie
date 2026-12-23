@@ -218,3 +218,97 @@ fn writes_before_apply_and_undoes_in_reverse() -> NativeResult<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+#[test]
+fn blocked_original_is_not_discardable() -> NativeResult<()> {
+    let dir = sandbox();
+    let mut s = Session::open_at(dir.clone())?;
+    for _ in 0..2 {
+        s.entries.push(Entry::Timer(Change {
+            previous: false,
+            requested: true,
+        }));
+    }
+    s.save(&s.entries)?;
+    s.recover_from(0, |_| Err("failed".into()));
+    let older = s.failures()[1].id;
+    assert!(!s.failures()[1].can_discard);
+    assert!(s.discard_failure(older).is_err());
+    s.discard_failure(s.failures()[0].id)?;
+    assert_eq!(s.pending(), 1);
+    s.restore_all()?;
+    drop(s);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+#[test]
+fn trace_discard_retains_unverified_trace() -> NativeResult<()> {
+    let dir = sandbox();
+    let mut s = Session::open_at(dir.clone())?;
+    s.entries.push(Entry::Monitor(
+        ProcessId { pid: 1, created: 1 },
+        "invalid".into(),
+        Change {
+            previous: false,
+            requested: true,
+        },
+    ));
+    s.save(&s.entries)?;
+    s.recover();
+    assert!(s
+        .discard_failure(s.failures()[0].id)
+        .unwrap_err()
+        .to_string()
+        .contains("still be running"));
+    assert_eq!(s.pending(), 1);
+    drop(s);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+#[test]
+fn readable_labels() {
+    let id = ProcessId {
+        pid: 45,
+        created: 1,
+    };
+    let flag = || Change {
+        previous: false,
+        requested: true,
+    };
+    let entries = [
+        Entry::Power(Change {
+            previous: String::new(),
+            requested: String::new(),
+        }),
+        Entry::Priority(
+            id,
+            Change {
+                previous: 32,
+                requested: 128,
+            },
+        ),
+        Entry::Affinity(
+            id,
+            Change {
+                previous: 3,
+                requested: 1,
+            },
+        ),
+        Entry::GameMode(Change {
+            previous: 0,
+            requested: 1,
+        }),
+        Entry::Timer(flag()),
+        Entry::Monitor(id, String::new(), flag()),
+    ];
+    assert_eq!(
+        entries.map(|e| e.label()),
+        [
+            "Power plan",
+            "Process priority (PID 45)",
+            "CPU affinity (PID 45)",
+            "Windows Game Mode",
+            "1 ms timer request",
+            "Frame monitor (PID 45)"
+        ]
+    );
+}

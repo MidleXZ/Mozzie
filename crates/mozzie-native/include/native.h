@@ -16,6 +16,7 @@ std::uint32_t bridge_version();
 rust::Vec<ProcessInfo> processes();
 ProcessId identify(std::uint32_t pid);
 bool same_process(ProcessId id);
+void request_window_close(ProcessId id);
 CpuSample cpu_sample();
 rust::Vec<Adapter> adapters();
 Sensor nvidia_readings(std::uint32_t index);

@@ -5,11 +5,18 @@ applying reversible, user-approved tuning.
 
 ## Current status
 
-Phase 3 adds profile storage, background-app suggestions, frame statistics,
-benchmark comparisons and diagnosis rules to the Windows backend. The
-executable checks for pending changes, restores them when possible, prints
-the native bridge version and exits. The desktop interface is planned for
-Phase 4. No profile runs automatically.
+The Phase 4 desktop interface opens on the dashboard. Use Games to add an
+executable and select a running process. Save settings in Profiles, then
+review them before applying. Benchmark records a 60-second baseline and
+a second run after approval. Repeat the same scene for both captures.
+
+Pending restores appear on the dashboard and in Journal. Retry all attempts
+recovery in reverse order. Discard forgets a failed change after confirmation.
+Older changes to that setting stay protected until the newer one is resolved.
+Retry after discarding to process any remaining entries.
+
+The dashboard shows no bottleneck verdict without matched CPU and GPU work
+timings. The current live capture does not yet provide those paired timings.
 
 ## Build
 

@@ -14,19 +14,21 @@ cargo build --release
 .\target\release\mozzie.exe
 ```
 
-The PowerShell session selects MSVC. The Phase 3 executable recovers pending
-changes, reports the bridge version and exits. It does not apply a profile.
+The PowerShell session selects MSVC. The Phase 4 executable opens the egui
+dashboard after attempting recovery. Profiles require explicit approval.
 
 ## Core behavior
 
 Profiles live in %APPDATA%\Mozzie\profiles.toml. Executable names must be
 unique, ignoring ASCII case. Unset options leave settings alone. Background
-suggestions never close an application.
+suggestions prompt separately when monitoring starts. Only confirmation for
+a specific PID sends WM_CLOSE to one visible window. The app can decline.
 
 Journal::open returns a usable session after individual restore failures.
 Inspect failures() after opening or retrying. Present each reason to the
 player. Discard only a selected failure ID with discard_failure after explicit
-confirmation. This forgets the record without changing Windows. Refresh the
+confirmation. Waiting entries cannot be discarded. A monitor must stop before
+its record is removed. Failure to verify that leaves the record intact. Refresh the
 list after retrying because IDs expire. An unreadable or malformed journal
 or a lock conflict still prevents opening.
 

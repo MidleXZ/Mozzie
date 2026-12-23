@@ -38,9 +38,9 @@ pub fn classify(sample: FrameWork) -> Bound {
 }
 
 pub fn advice(sample: Option<FrameWork>) -> String {
-    match sample.map(classify){
-        Some(Bound::Gpu)=>format!("Likely GPU-bound at {:.0}% GPU utilization. Lower render scale or enable DLSS, FSR or XeSS if supported.",sample.unwrap().gpu_percent),
-        Some(Bound::Cpu)=>"Likely CPU-bound. Reduce crowd density, simulation detail or view distance.".into(),
+    match sample {
+        Some(s) if classify(s)==Bound::Gpu=>format!("Likely GPU-bound at {:.0}% GPU utilization. Lower render scale or enable DLSS, FSR or XeSS if supported.",s.gpu_percent),
+        Some(s) if classify(s)==Bound::Cpu=>"Likely CPU-bound. Reduce crowd density, simulation detail or view distance.".into(),
         _=>"No clear bottleneck. Check frame caps and V-Sync, then compare the same scene with matched CPU and GPU timings.".into()
     }
 }
@@ -59,4 +59,15 @@ fn synthetic_workloads() {
     assert_eq!(test(10., 10., 98.), Bound::Inconclusive);
     assert_eq!(test(15., 5., 99.), Bound::Inconclusive);
     assert_eq!(test(f64::NAN, 5., 99.), Bound::Inconclusive);
+}
+
+#[test]
+fn advice_handles_missing_and_measured_inputs() {
+    assert!(advice(None).contains("No clear"));
+    assert!(advice(Some(FrameWork {
+        cpu_ms: 4.,
+        gpu_busy_ms: 10.,
+        gpu_percent: 99.
+    }))
+    .contains("99%"));
 }

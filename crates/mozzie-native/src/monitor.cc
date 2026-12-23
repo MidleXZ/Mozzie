@@ -8,6 +8,36 @@
 #include <mutex>
 
 namespace mozzie {
+namespace {
+struct CloseTarget {
+    DWORD pid;
+    HWND window;
+};
+BOOL CALLBACK find_window(HWND window, LPARAM context) noexcept {
+    auto &target = *reinterpret_cast<CloseTarget *>(context);
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == target.pid && IsWindowVisible(window) && !GetWindow(window, GW_OWNER)) {
+        target.window = window;
+        return FALSE;
+    }
+    return TRUE;
+}
+}
+
+// Only invoked after a separate confirmation for this exact process.
+void request_window_close(ProcessId id) {
+    auto handle = process(id, SYNCHRONIZE);
+    CloseTarget target{id.pid, nullptr};
+    EnumWindows(find_window, reinterpret_cast<LPARAM>(&target));
+    DWORD pid{};
+    if (!target.window || !GetWindowThreadProcessId(target.window, &pid) ||
+        pid != id.pid || WaitForSingleObject(handle.get(), 0) != WAIT_TIMEOUT)
+        throw std::runtime_error("No visible window for the selected app");
+    if (!PostMessageW(target.window, WM_CLOSE, 0, 0))
+        fail("Request window close");
+}
+
 bool same_process(ProcessId id) {
     Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id.pid), CloseHandle);
     if (!h) {
