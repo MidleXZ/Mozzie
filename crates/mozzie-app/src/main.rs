@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
+mod automatic;
 mod monitor;
 mod pages;
 mod theme;
@@ -41,7 +42,7 @@ fn main() -> eframe::Result {
 }
 #[derive(Default)]
 struct Run {
-    game: Option<n::ProcessInfo>,
+    game: Option<n::ForegroundGame>,
     samples: Samples,
     chain: Option<u64>,
     loss: u64,
@@ -53,11 +54,18 @@ struct Run {
 struct App {
     journal: Journal,
     library: Library,
-    selected: usize,
+    detector: mozzie_core::detection::Detector,
+    origin: Instant,
+    next_poll: Instant,
+    stopped: mozzie_core::detection::StopList,
+    recent: Vec<n::ForegroundGame>,
+    ignore_input: String,
+    consenting: bool,
+    elevated: bool,
+    monitoring: bool,
     page: usize,
     status: String,
     run: Run,
-    processes: Vec<n::ProcessInfo>,
     cpu: Option<n::CpuSample>,
     cpu_use: Option<f64>,
     sensor: Option<n::Sensor>,
@@ -65,7 +73,6 @@ struct App {
     last: Instant,
     motion: bool,
     changed: Instant,
-    audit: Vec<String>,
     gpu_prev: Vec<n::GpuEngine>,
     gpu_use: Option<f64>,
 }
@@ -76,11 +83,18 @@ impl App {
         Ok(Self {
             journal,
             library,
-            selected: 0,
+            detector: Default::default(),
+            origin: Instant::now(),
+            next_poll: Instant::now(),
+            stopped: Default::default(),
+            recent: vec![],
+            ignore_input: String::new(),
+            consenting: false,
+            elevated: n::elevated().unwrap_or(false),
+            monitoring: false,
             page: 0,
             status: String::new(),
             run: Run::default(),
-            processes: vec![],
             cpu: None,
             cpu_use: None,
             sensor: None,
@@ -88,18 +102,26 @@ impl App {
             last: Instant::now() - Duration::from_secs(3),
             motion: true,
             changed: Instant::now() - Duration::from_secs(1),
-            audit: vec![],
             gpu_prev: vec![],
             gpu_use: None,
         })
     }
-    fn profile(&self) -> Option<&Profile> {
-        self.library.games.get(self.selected)
-    }
     fn restore(&mut self) {
-        self.run = Run::default();
+        if let Some(g) = &self.run.game {
+            self.stopped.stop(g.id);
+        }
+        self.undo();
+    }
+    fn undo(&mut self) {
+        let game = self.run.game.take();
+        self.run = Run {
+            game,
+            ..Default::default()
+        };
+        self.monitoring = false;
+        self.gpu_prev.clear();
         self.status = match self.journal.restore_all() {
-            Ok(()) => "Restored all changes.".into(),
+            Ok(()) => "Boost ended. All changes restored.".into(),
             Err(_) => "Some changes need your attention.".into(),
         };
     }
@@ -128,17 +150,26 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let focused = ctx.input(|i| i.focused);
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let now = Instant::now();
+        if now >= self.next_poll {
+            self.next_poll = now + Duration::from_secs(2);
+            self.detect();
+        }
+        ctx.request_repaint_after(self.next_poll.saturating_duration_since(Instant::now()));
         if self.last.elapsed() >= Duration::from_secs(1) {
             self.sample();
             self.last = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_secs(1).saturating_sub(self.last.elapsed()));
+    }
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let focused = ctx.input(|i| i.focused);
         let old = self.page;
         rail(ui, &mut self.page);
         if self.page != old {
+            self.consenting = false;
             self.changed = Instant::now();
         }
         CentralPanel::default().frame(Frame::new().fill(BG_DEEP).inner_margin(24)).show(ui,|ui|{
@@ -146,7 +177,7 @@ impl eframe::App for App {
  label(ui,PAGES[self.page],30.,TEXT);
  ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
  if ui.button("Restore all").clicked(){self.restore();}
- if self.run.game.is_some(){label(ui,"●  Monitoring",15.,JADE_LIGHT);}
+ if self.monitoring{label(ui,"●  Monitoring",15.,JADE_LIGHT);}
  });
  });
  ui.add_space(12.);
@@ -163,7 +194,7 @@ impl eframe::App for App {
  4=>card(ui,|ui|{
  label(ui,format!("{} changes recorded",self.journal.pending()),21.,TEXT);
  label(ui,"Changes are restored in reverse order when the game or Mozzie exits.",16.,TEXT_MUTED);
- if let Some(g)=&self.run.game{label(ui,format!("Monitoring {}   •   PID {}",g.name,g.id.pid),16.,TEXT);}
+ if let Some(g)=&self.run.game{label(ui,format!("Tracking {}   •   PID {}",g.name,g.id.pid),16.,TEXT);}
  }),
  _=>card(ui,|ui|{
  ui.checkbox(&mut self.motion,"Animate tabs and readings");
@@ -171,6 +202,7 @@ impl eframe::App for App {
  label(ui,"Profiles and recovery data stay on this PC. No telemetry or automatic downloads.",16.,TEXT_MUTED);
  label(ui,"Monitoring",20.,TEXT);
  label(ui,"ETW records successful Present calls. Frame intervals cover the last 60 seconds. Unavailable readings appear as a dash.",16.,TEXT_MUTED);
+ self.ignore_settings(ui);
  if let Some(a)=&self.adapter{label(ui,&a.name,16.,BLUE_SOFT);}
  })
  }

@@ -3,39 +3,13 @@ use mozzie_core::audit;
 
 impl App {
     pub fn sample(&mut self) {
-        let processes = n::processes().unwrap_or_default();
         if let Ok(now) = n::cpu_sample() {
             if let Some(prev) = &self.cpu {
                 self.cpu_use = audit::cpu_percent(prev, &now);
-                let names = [
-                    "chrome.exe",
-                    "firefox.exe",
-                    "msedge.exe",
-                    "Spotify.exe",
-                    "Discord.exe",
-                    "Teams.exe",
-                    "obs64.exe",
-                    "OneDrive.exe",
-                    "Code.exe",
-                ]
-                .map(str::to_owned);
-                self.audit = audit::candidates(
-                    (prev, &self.processes),
-                    (&now, &processes),
-                    &names,
-                    self.run.game.as_ref().map_or(0, |g| g.id.pid),
-                    5.,
-                    512 * 1024 * 1024,
-                )
-                .iter()
-                .map(|c| c.process.name.clone())
-                .collect();
-                self.audit.sort();
-                self.audit.dedup();
             }
             self.cpu = Some(now);
         }
-        self.processes = processes;
+
         self.sensor = match self.adapter.as_ref().map(|a| a.vendor) {
             Some(0x1002) => n::amd_readings(0).ok(),
             Some(0x10de) => n::nvidia_readings(0).ok(),
@@ -46,7 +20,7 @@ impl App {
             .as_ref()
             .filter(|s| s.utilization >= 0)
             .map(|s| s.utilization as f64);
-        if self.run.game.is_none() {
+        if !self.monitoring {
             return;
         }
         if self.gpu_use.is_none() {
@@ -71,7 +45,10 @@ impl App {
         let batch = match n::poll_frames() {
             Ok(b) => b,
             Err(e) => {
-                self.restore();
+                self.monitoring = false;
+                self.run.samples = Samples::default();
+                self.run.chain = None;
+                self.run.capture = None;
                 self.status = format!("Monitoring ended. {e}");
                 return;
             }
@@ -113,24 +90,7 @@ impl App {
     }
 
     pub fn dashboard(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if let Some(game) = &self.run.game {
-                label(ui, &game.name, 18., TEXT);
-                if ui.button("Stop and restore").clicked() {
-                    self.restore();
-                }
-            } else {
-                if primary(ui, "Select game") {
-                    self.page = 1;
-                }
-                label(
-                    ui,
-                    "Choose a running game to begin monitoring.",
-                    16.,
-                    TEXT_MUTED,
-                );
-            }
-        });
+        self.auto_controls(ui);
         let values = self.run.samples.frame_times_ms();
         let metrics = mozzie_core::stats::summarize(&values);
         let show = |m: Option<f64>| m.map_or("—".into(), |n| format!("{n:.1}"));
@@ -166,7 +126,7 @@ impl App {
                         p.text(
                             r.center(),
                             Align2::CENTER_CENTER,
-                            if self.run.game.is_some() {
+                            if self.monitoring {
                                 "Waiting for Present events"
                             } else {
                                 "No frame data yet"

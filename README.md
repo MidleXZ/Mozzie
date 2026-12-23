@@ -5,9 +5,20 @@ applying reversible, user-approved tuning.
 
 ## Current status
 
-The Phase 4 desktop interface opens on the dashboard. Use Games to add an
-executable and select a running process. Save settings in Profiles, then
-review them before applying. Benchmark records a 60-second baseline and
+Mozzie checks the foreground window every two seconds, even with Auto boost
+off. A window covering its monitor for at least five seconds qualifies.
+Fullscreen apps can also qualify. Use Not a game on Dashboard or Games to
+exclude one, or edit the executable names in Settings. Games shows this
+session's history. Switching windows keeps the same game tracked until exit.
+
+Turn on Auto boost on Dashboard to review current values and choose global
+settings. All changes start disabled. Approval applies to future detected
+games until the profile changes. Stop boost restores changes and prevents
+another automatic boost for that process. Turning the switch off restores
+active tuning. Manual application asks about each change separately.
+
+Detection and boost do not need ETW. For FPS, start frame monitoring on
+Dashboard with administrator access. Benchmark records a 60-second baseline and
 a second run after approval. Repeat the same scene for both captures.
 
 Pending restores appear on the dashboard and in Journal. Retry all attempts

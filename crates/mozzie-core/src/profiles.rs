@@ -1,5 +1,5 @@
 use crate::NativeResult;
-use mozzie_native::{ApprovedChange, PowerPlan, Priority, ProcessId, ProcessInfo};
+use mozzie_native::{ApprovedChange, PowerPlan, Priority, ProcessId};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -23,23 +23,14 @@ pub enum Level {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Profile {
-    pub executable: PathBuf,
     pub power: Option<Plan>,
     pub priority: Option<Level>,
     pub physical_cores: bool,
     pub game_mode: Option<bool>,
     pub timer_1ms: bool,
-    /// Suggestions only. Always require a separate confirmation.
-    pub close_suggestions: Vec<String>,
 }
 
 impl Profile {
-    pub fn matches(&self, name: &str) -> bool {
-        self.executable
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-    }
     pub fn changes(&self, id: ProcessId) -> Vec<ApprovedChange> {
         let mut actions = Vec::new();
         if let Some(plan) = self.power {
@@ -72,50 +63,42 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Library {
-    #[serde(default)]
-    pub games: Vec<Profile>,
+    pub boost: Profile,
+    pub accepted: Option<Profile>,
+    pub auto_boost: bool,
+    pub ignore: Vec<String>,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            boost: Profile::default(),
+            accepted: None,
+            auto_boost: false,
+            ignore: crate::detection::BUILTIN
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
 }
 
 impl Library {
+    pub fn consent_valid(&self) -> bool {
+        self.accepted.as_ref() == Some(&self.boost)
+    }
+    pub fn automatic_profile(&self) -> Option<&Profile> {
+        (self.auto_boost && self.consent_valid() && self.boost != Profile::default())
+            .then_some(&self.boost)
+    }
     pub fn path() -> NativeResult<PathBuf> {
         Ok(
             PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA unavailable")?)
                 .join("Mozzie/profiles.toml"),
         )
-    }
-    pub fn running<'a>(
-        &'a self,
-        processes: &'a [ProcessInfo],
-    ) -> impl Iterator<Item = (&'a Profile, &'a ProcessInfo)> {
-        processes.iter().filter_map(|p| {
-            self.games
-                .iter()
-                .find(|g| g.matches(&p.name))
-                .map(|g| (g, p))
-        })
-    }
-    fn validate(&self) -> NativeResult<()> {
-        for (i, g) in self.games.iter().enumerate() {
-            let name = g
-                .executable
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("Missing executable name")?;
-            if !g
-                .executable
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
-            {
-                return Err("Choose an .exe file".into());
-            }
-            if self.games[..i].iter().any(|other| other.matches(name)) {
-                return Err(format!("Duplicate executable name: {name}").into());
-            }
-        }
-        Ok(())
     }
     pub fn load() -> NativeResult<Self> {
         Self::read(&Self::path()?)
@@ -129,12 +112,15 @@ impl Library {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.into()),
         };
-        let library: Self = toml::from_str(&text)?;
-        library.validate()?;
+        let mut library: Self = toml::from_str(&text)?;
+        if !library.consent_valid() {
+            library.auto_boost = false;
+            library.accepted = None;
+        }
+
         Ok(library)
     }
     fn write(&self, path: &Path) -> NativeResult<()> {
-        self.validate()?;
         let data = toml::to_string_pretty(self)?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -151,25 +137,35 @@ impl Library {
 
 #[test]
 fn profile_round_trip() -> NativeResult<()> {
-    let path = std::env::temp_dir().join(format!("mozzie-profiles-{}.toml", std::process::id()));
-    let mut lib = Library {
-        games: vec![Profile {
-            executable: "Games/Space Run.exe".into(),
-            power: Some(Plan::HighPerformance),
-            priority: Some(Level::AboveNormal),
-            physical_cores: true,
-            game_mode: Some(false),
-            timer_1ms: true,
-            close_suggestions: vec!["Editor.exe".into()],
-        }],
-    };
-    lib.write(&path)?;
-    assert_eq!(lib, Library::read(&path)?);
-    assert!(lib.games[0].matches("SPACE RUN.EXE"));
-    lib.games.push(lib.games[0].clone());
-    assert!(lib.write(&path).is_err());
-    assert_eq!(Library::read(&path)?.games.len(), 1);
+    let mut lib = Library::default();
+    lib.boost.timer_1ms = true;
+    lib.accepted = Some(lib.boost.clone());
+    assert_eq!(lib, toml::from_str(&toml::to_string(&lib)?)?);
     assert!(toml::from_str::<Profile>("priority = 'Realtime'").is_err());
-    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn auto_requires_matching_nonempty_consent() {
+    let mut lib = Library {
+        auto_boost: true,
+        ..Default::default()
+    };
+    assert!(lib.automatic_profile().is_none());
+    lib.accepted = Some(lib.boost.clone());
+    assert!(lib.automatic_profile().is_none());
+    lib.boost.timer_1ms = true;
+    assert!(lib.automatic_profile().is_none());
+    lib.accepted = Some(lib.boost.clone());
+    assert!(lib.automatic_profile().is_some());
+    lib.boost.game_mode = Some(true);
+    assert!(lib.automatic_profile().is_none());
+}
+
+#[test]
+fn legacy_profiles_cannot_enable_boost() -> NativeResult<()> {
+    let lib: Library = toml::from_str("[[games]]\nexecutable = 'game.exe'\ntimer_1ms = true")?;
+    assert_eq!(lib, Library::default());
+    assert!(!toml::to_string(&lib)?.contains("game.exe"));
     Ok(())
 }

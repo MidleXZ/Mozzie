@@ -19,10 +19,12 @@ dashboard after attempting recovery. Profiles require explicit approval.
 
 ## Core behavior
 
-Profiles live in %APPDATA%\Mozzie\profiles.toml. Executable names must be
-unique, ignoring ASCII case. Unset options leave settings alone. Background
-suggestions prompt separately when monitoring starts. Only confirmation for
-a specific PID sends WM_CLOSE to one visible window. The app can decline.
+The global settings, accepted settings, Auto boost switch and editable
+ignore list live in %APPDATA%\Mozzie\profiles.toml. Old per-game settings
+are never treated as consent. Unset options leave settings alone. Automatic
+application requires an exact match with the saved approval. Manual edits
+and manual application require explicit confirmation. Frame monitoring is
+a separate action and is available only with an elevated Windows token.
 
 Journal::open returns a usable session after individual restore failures.
 Inspect failures() after opening or retrying. Present each reason to the
@@ -44,8 +46,8 @@ With no matched CPU work and GPU busy samples, report an inconclusive result.
 
 ## Native boundary
 
-Only Session::apply_approved can request tuning. Obtain approval for each
-operation before calling it. The session holds an exclusive lock, snapshots
+Only Session::apply_approved can request tuning. Use the approved global profile
+for automatic boost or obtain approval for each manual operation. The session holds an exclusive lock, snapshots
 the previous value and syncs a replacement journal before each native write.
 The pending stack lives at %APPDATA%\Mozzie\journal.json. Normal exit, an
 explicit restore_all call and the next Session::open replay it in reverse.
@@ -92,4 +94,22 @@ cmake -S tests -B target/fixture -G "Visual Studio 17 2022" -A x64
 cmake --build target/fixture --config Release
 $env:MOZZIE_FIXTURE = (Resolve-Path target/fixture/Release/present.exe).Path
 cargo test -p mozzie-native live_trace -- --ignored --nocapture
+```
+
+## Fullscreen detection integration test
+
+Build the fixtures above. Run on an interactive desktop and leave the
+fixture in front until it hides. Click it immediately if Windows denies focus. This test only requests Mozzie's own 1 ms
+timer after identifying the fixture. It checks detection with boost off,
+automatic application, continued boost after focus loss, journal cleanup and restoration on exit.
+
+```powershell
+$previous = $env:APPDATA
+try {
+    $env:APPDATA = Join-Path $env:TEMP ("Mozzie-" + [guid]::NewGuid() + "\mozzie-auto-test")
+    $env:MOZZIE_FULLSCREEN_FIXTURE = (Resolve-Path target/fixture/Release/fullscreen.exe).Path
+    cargo test -p mozzie-app fullscreen_exit_restores -- --ignored --nocapture
+} finally {
+    $env:APPDATA = $previous
+}
 ```

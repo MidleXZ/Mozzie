@@ -24,108 +24,28 @@ fn choose<T: Copy + PartialEq>(
             });
     });
 }
-fn name(p: &Profile) -> String {
-    p.executable
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
 impl App {
-    pub fn games(&mut self, ui: &mut Ui) {
-        if let Some(path) = primary(ui, "+  Add game")
-            .then(|| {
-                rfd::FileDialog::new()
-                    .add_filter("Windows application", &["exe"])
-                    .pick_file()
-            })
-            .flatten()
-        {
-            self.library.games.push(Profile {
-                executable: path,
-                ..Default::default()
-            });
-            if let Err(e) = self.library.save() {
-                self.library.games.pop();
-                self.status = e.to_string();
-            } else {
-                self.selected = self.library.games.len() - 1;
-                self.status = "Game added.".into();
-            }
-        }
-        if self.library.games.is_empty() {
-            card(ui, |ui| {
-                label(ui, "Your library is empty", 22., TEXT);
-                label(ui,"Add a game executable. Mozzie will look for its name among running applications.",16.,TEXT_MUTED);
-            });
-        }
-        for (i, p) in self.library.games.iter().enumerate() {
-            card(ui, |ui| {
-                label(ui, name(p), 20., TEXT);
-                label(ui, p.executable.display().to_string(), 14., TEXT_MUTED);
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(self.run.game.is_none(), Button::new("Edit profile"))
-                        .clicked()
-                    {
-                        self.selected = i;
-                        self.page = 2;
-                    }
-                    let mut found = false;
-                    for game in self.processes.iter().filter(|g| p.matches(&g.name)) {
-                        found = true;
-                        if ui
-                            .add_enabled(
-                                self.run.game.is_none(),
-                                Button::new(format!("Monitor PID {}", game.id.pid)),
-                            )
-                            .clicked()
-                        {
-                            match self.journal.start_monitor(game) {
-                                Ok(true) => {
-                                    self.selected = i;
-                                    self.run = Run {
-                                        game: Some(game.clone()),
-                                        ..Default::default()
-                                    };
-                                    self.page = 0;
-                                    self.status.clear();
-                                    for app in self.processes.iter().filter(|app|
-                                        app.id != game.id && app.id.pid != std::process::id() &&
-                                        self.audit.contains(&app.name) && p.close_suggestions.contains(&app.name)) {
-                                        if confirm("Close a background window?", &format!("Ask {} (PID {}) to close its main window? Save your work first.",app.name,app.id.pid)) {
-                                            if let Err(e)=n::request_window_close(app.id){self.status=e.to_string();}
-                                        }
-                                    }
-                                }
-                                Ok(false) => self.status = "Trace already active.".into(),
-                                Err(e) => self.status = e.to_string(),
-                            }
-                        }
-                    }
-                    if !found {
-                        label(ui, "Not running", 15., TEXT_MUTED);
-                    }
-                });
-            });
-        }
-    }
     fn approve(&mut self) -> bool {
-        let (Some(p), Some(g)) = (self.profile(), &self.run.game) else {
+        let p = &self.library.boost;
+        let Some(g) = &self.run.game else {
             return false;
         };
         if p.changes(g.id).is_empty() {
             self.status = "Select at least one profile change first.".into();
             return false;
         }
-        let summary=format!("Apply to {} (PID {})?\n\n{}\n\nMozzie will record previous values and restore them when monitoring ends.",g.name,g.id.pid,description(p));
-        if !confirm("Apply profile", &summary) {
-            return false;
+        for change in description(p).lines() {
+            if !confirm(
+                "Apply manual change?",
+                &format!(
+                    "Apply {change} to {} (PID {})? Mozzie restores changes on exit.",
+                    g.name, g.id.pid
+                ),
+            ) {
+                return false;
+            }
         }
-        match self
-            .journal
-            .apply_approved(&self.library.games[self.selected], g)
-        {
+        match self.journal.apply_approved(p, g) {
             Ok(n) => {
                 self.run.applied = true;
                 self.status = format!("Applied {n} changes.");
@@ -138,32 +58,30 @@ impl App {
         }
     }
     pub fn profiles(&mut self, ui: &mut Ui) {
-        if self.library.games.is_empty() {
-            if primary(ui, "Choose a game") {
-                self.page = 1;
-            }
-            return;
-        }
-        if self.run.game.is_none() {
-            ComboBox::from_id_salt("profile")
-                .selected_text(name(&self.library.games[self.selected]))
-                .show_ui(ui, |ui| {
-                    for (i, g) in self.library.games.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected, i, name(g));
-                    }
-                });
-        }
-        let p = &mut self.library.games[self.selected];
+        let mut next = self.library.clone();
+        let p = &mut next.boost;
         card(ui, |ui| {
-            label(ui, name(p), 21., TEXT);
+            label(
+                ui,
+                if self.consenting {
+                    "Automatic boost consent"
+                } else {
+                    "Global boost profile"
+                },
+                21.,
+                TEXT,
+            );
+            ui.label("Choose the changes to apply to every detected game. Unchecked settings stay unchanged.");
             let mut plans = vec![
                 (Plan::Balanced, "Balanced"),
                 (Plan::HighPerformance, "High performance"),
             ];
-            if n::installed_schemes().is_ok_and(|v| {
-                v.iter()
-                    .any(|g| g == n::PowerPlan::UltimatePerformance.guid())
-            }) {
+            if p.power == Some(Plan::UltimatePerformance)
+                || n::installed_schemes().is_ok_and(|v| {
+                    v.iter()
+                        .any(|g| g == n::PowerPlan::UltimatePerformance.guid())
+                })
+            {
                 plans.push((Plan::UltimatePerformance, "Ultimate performance"));
             }
             choose(ui, "Power plan", &mut p.power, &plans);
@@ -189,54 +107,62 @@ impl App {
             );
             ui.checkbox(&mut p.timer_1ms, "Request 1 ms timer resolution");
         });
-        card(ui, |ui| {
-            label(ui, "Background apps", 19., TEXT);
-            label(
-                ui,
-                "Optional apps above 5% CPU or 512 MB RAM. Selected apps require confirmation.",
-                15.,
-                TEXT_MUTED,
-            );
-            let mut apps = self.audit.clone();
-            apps.extend(p.close_suggestions.clone());
-            apps.sort();
-            apps.dedup();
-            if apps.is_empty() {
-                label(ui, "No matching apps detected.", 15., TEXT_MUTED);
+        if next.boost != self.library.boost
+            && (self.consenting
+                || confirm(
+                    "Save this profile edit?",
+                    &format!(
+                        "Current profile:\n{}\n\nNew profile:\n{}\n\nAutomatic boost will require fresh consent.",
+                        description(&self.library.boost),description(&next.boost)
+                    ),
+                ))
+        {
+            next.accepted = None;
+            next.auto_boost = false;
+            if self.save_settings(next) {
+                if self.run.applied {
+                    self.undo();
+                }
+                self.status =
+                    "Profile saved. Review settings before enabling automatic boost.".into();
             }
-            for app in apps {
-                let mut checked = p.close_suggestions.contains(&app);
+        }
+        if self.consenting || !self.library.consent_valid() {
+            card(ui, |ui| {
+                label(ui, "Review automatic changes", 19., TEXT);
+                ui.label("Current Windows values are shown below. The settings above apply until the game exits or you stop boost.");
+                current_values(ui, self.run.game.as_ref().map(|g| g.id));
                 if ui
-                    .checkbox(&mut checked, format!("Close {app} when the game starts"))
-                    .changed()
+                    .add_enabled(
+                        self.library.boost != Profile::default(),
+                        Button::new("Accept and enable auto boost"),
+                    )
+                    .clicked()
                 {
-                    p.close_suggestions.retain(|s| s != &app);
-                    if checked {
-                        p.close_suggestions.push(app);
+                    let mut next = self.library.clone();
+                    next.accepted = Some(next.boost.clone());
+                    next.auto_boost = true;
+                    if self.save_settings(next) {
+                        self.consenting = false;
+                        self.status = "Automatic boost enabled.".into();
+                        self.page = 0;
                     }
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            if primary(ui, "Save profile") {
-                self.status = match self.library.save() {
-                    Ok(()) => "Profile saved.".into(),
-                    Err(e) => e.to_string(),
-                };
-            }
-            if ui
-                .add_enabled(
-                    self.run.game.is_some()
-                        && !self.run.applied
-                        && self.run.capture.is_none()
-                        && self.run.baseline.is_none(),
-                    Button::new("Apply profile"),
-                )
-                .clicked()
-            {
-                self.approve();
-            }
-        });
+                if self.consenting && ui.button("Keep auto boost off").clicked() {
+                    self.consenting = false;
+                    self.page = 0;
+                }
+            });
+        }
+        if !self.consenting
+            && self.run.game.is_some()
+            && !self.run.applied
+            && self.run.capture.is_none()
+            && self.run.baseline.is_none()
+            && ui.button("Apply profile manually").clicked()
+        {
+            self.approve();
+        }
     }
     pub fn benchmark(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
@@ -308,8 +234,8 @@ impl App {
                     16.,
                     TEXT_MUTED,
                 );
-                if primary(ui, "Open games") {
-                    self.page = 1;
+                if primary(ui, "Open dashboard") {
+                    self.page = 0;
                 }
             }
         });
@@ -340,5 +266,58 @@ fn description(p: &Profile) -> String {
     if p.timer_1ms {
         lines.push("1 ms timer request");
     }
+    if lines.is_empty() {
+        return "Leave all settings unchanged".into();
+    }
     lines.join("\n")
+}
+
+fn current_values(ui: &mut Ui, id: Option<n::ProcessId>) {
+    let power = n::active_scheme().ok().map(|guid| {
+        [
+            n::PowerPlan::Balanced,
+            n::PowerPlan::HighPerformance,
+            n::PowerPlan::UltimatePerformance,
+        ]
+        .into_iter()
+        .find(|plan| plan.guid().eq_ignore_ascii_case(&guid))
+        .map_or(guid, |plan| format!("{plan:?}"))
+    });
+    let priority = id.and_then(|id| n::priority(id).ok()).map(|v| match v {
+        0x20 => "Normal",
+        0x8000 => "Above normal",
+        0x80 => "High",
+        0x40 => "Idle",
+        0x4000 => "Below normal",
+        0x100 => "Realtime (unsupported)",
+        _ => "Unknown",
+    });
+    let affinity = id
+        .and_then(|id| n::affinity(id).ok())
+        .map(|mask| format!("{} logical processors (mask {mask:#X})", mask.count_ones()));
+    let mode = n::game_mode().ok().map(|v| match v {
+        1 => "On",
+        0 => "Off",
+        _ => "System default",
+    });
+    let timer = n::timer_active()
+        .ok()
+        .map(|on| if on { "Requested" } else { "Off" });
+    let missing = if id.is_none() {
+        "Available when a game is detected"
+    } else {
+        "Unavailable"
+    };
+    for (name, value) in [
+        ("Power plan", power.as_deref().unwrap_or("Unavailable")),
+        ("Process priority", priority.unwrap_or(missing)),
+        (
+            "Physical cores / affinity",
+            affinity.as_deref().unwrap_or(missing),
+        ),
+        ("Game Mode", mode.unwrap_or("Unavailable")),
+        ("Mozzie 1 ms timer", timer.unwrap_or("Unavailable")),
+    ] {
+        ui.label(format!("{name}: {value}"));
+    }
 }

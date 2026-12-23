@@ -14,7 +14,7 @@ pub const BORDER: Color32 = Color32::from_rgb(30, 63, 107);
 pub const PAGES: [&str; 6] = [
     "Dashboard",
     "Games",
-    "Profiles",
+    "Boost profile",
     "Benchmark",
     "Journal",
     "Settings",

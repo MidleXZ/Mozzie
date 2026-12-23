@@ -4,6 +4,7 @@
 
 namespace mozzie {
 struct ProcessId;
+struct ForegroundGame;
 struct ProcessInfo;
 struct CpuSample;
 struct Adapter;
@@ -15,6 +16,8 @@ struct FrameBatch;
 std::uint32_t bridge_version();
 rust::Vec<ProcessInfo> processes();
 ProcessId identify(std::uint32_t pid);
+ForegroundGame foreground_game();
+bool elevated();
 bool same_process(ProcessId id);
 void request_window_close(ProcessId id);
 CpuSample cpu_sample();

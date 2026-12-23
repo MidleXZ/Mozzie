@@ -10,6 +10,11 @@ mod ffi {
         created: u64,
     }
     #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ForegroundGame {
+        id: ProcessId,
+        name: String,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
     struct ProcessInfo {
         id: ProcessId,
         name: String,
@@ -65,6 +70,8 @@ mod ffi {
         fn bridge_version() -> Result<u32>;
         fn processes() -> Result<Vec<ProcessInfo>>;
         fn identify(pid: u32) -> Result<ProcessId>;
+        fn elevated() -> Result<bool>;
+        fn foreground_game() -> Result<ForegroundGame>;
         fn same_process(id: ProcessId) -> Result<bool>;
         fn request_window_close(id: ProcessId) -> Result<()>;
         fn cpu_sample() -> Result<CpuSample>;
@@ -93,10 +100,11 @@ mod ffi {
 }
 
 pub use ffi::{
-    active_scheme, adapters, affinity, amd_readings, bridge_version, cpu_sample, game_mode,
-    gpu_engines, identify, installed_schemes, nvidia_readings, physical_mask, poll_frames,
-    priority, processes, request_window_close, timer_active, Adapter, CpuSample, FrameBatch,
-    GpuEngine, Present, ProcessId, ProcessInfo, Sensor,
+    active_scheme, adapters, affinity, amd_readings, bridge_version, cpu_sample, elevated,
+    foreground_game, game_mode, gpu_engines, identify, installed_schemes, nvidia_readings,
+    physical_mask, poll_frames, priority, processes, request_window_close, same_process,
+    timer_active, Adapter, CpuSample, ForegroundGame, FrameBatch, GpuEngine, Present, ProcessId,
+    ProcessInfo, Sensor,
 };
 
 #[cfg(test)]

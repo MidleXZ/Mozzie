@@ -3,6 +3,7 @@
 pub const APP_NAME: &str = "Mozzie";
 pub mod audit;
 pub mod benchmark;
+pub mod detection;
 pub mod diagnosis;
 pub mod journal;
 pub mod profiles;

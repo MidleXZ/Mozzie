@@ -39,7 +39,7 @@ void request_window_close(ProcessId id) {
 }
 
 bool same_process(ProcessId id) {
-    Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id.pid), CloseHandle);
+    Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, id.pid), CloseHandle);
     if (!h) {
         auto code = GetLastError();
         if (code == ERROR_INVALID_PARAMETER)
@@ -49,7 +49,10 @@ bool same_process(ProcessId id) {
     FILETIME c, e, k, u;
     if (!GetProcessTimes(h.get(), &c, &e, &k, &u))
         fail("GetProcessTimes");
-    return ticks(c) == id.created;
+    const auto state = WaitForSingleObject(h.get(), 0);
+    if (state == WAIT_FAILED)
+        fail("Check process exit");
+    return state == WAIT_TIMEOUT && ticks(c) == id.created;
 }
 
 ProcessId identify(u32 pid) {
@@ -60,6 +63,46 @@ ProcessId identify(u32 pid) {
     if (!GetProcessTimes(h.get(), &c, &e, &k, &u))
         fail("GetProcessTimes");
     return {pid, ticks(c)};
+}
+
+bool elevated() {
+    HANDLE raw{};
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw))
+        fail("OpenProcessToken");
+    Handle token(raw, CloseHandle);
+    TOKEN_ELEVATION elevation{};
+    DWORD size{};
+    if (!GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof(elevation), &size))
+        fail("TokenElevation");
+    return elevation.TokenIsElevated != 0;
+}
+
+ForegroundGame foreground_game() {
+    auto window = GetForegroundWindow();
+    if (!window || IsIconic(window)) return {};
+    RECT bounds{};
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetWindowRect(window, &bounds)) fail("GetWindowRect");
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &monitor))
+        fail("GetMonitorInfo");
+    if (bounds.left > monitor.rcMonitor.left || bounds.top > monitor.rcMonitor.top ||
+        bounds.right < monitor.rcMonitor.right || bounds.bottom < monitor.rcMonitor.bottom) return {};
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return {};
+    auto id = identify(pid);
+    auto handle = process(id);
+    std::vector<wchar_t> path(32768);
+    DWORD length = static_cast<DWORD>(path.size());
+    if (!QueryFullProcessImageNameW(handle.get(), 0, path.data(), &length))
+        fail("QueryFullProcessImageName");
+    const auto slash = wcsrchr(path.data(), L'\\');
+    DWORD owner{};
+    if (GetForegroundWindow() != window || !GetWindowThreadProcessId(window, &owner) ||
+        owner != pid || !same_process(id))
+        return {};
+    return {id, utf8(slash ? slash + 1 : path.data())};
 }
 
 rust::Vec<ProcessInfo> processes() {
