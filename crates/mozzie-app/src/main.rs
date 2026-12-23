@@ -4,7 +4,6 @@ mod automatic;
 mod monitor;
 mod pages;
 mod theme;
-use eframe::egui::*;
 use mozzie_core::{
     benchmark::{Baseline, Capture, Comparison},
     journal::Journal,
@@ -12,33 +11,29 @@ use mozzie_core::{
     stats::Window as Samples,
 };
 use mozzie_native as n;
+use rust_glass::prelude::*;
 use std::time::{Duration, Instant};
 use theme::*;
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_inner_size([1140., 780.])
-            .with_min_inner_size([920., 660.]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Mozzie",
-        options,
-        Box::new(|cc| {
-            setup(&cc.egui_ctx);
-            match App::new() {
-                Ok(app) => Ok(Box::new(app)),
-                Err(e) => {
-                    rfd::MessageDialog::new()
-                        .set_title("Mozzie could not open")
-                        .set_description(e.to_string())
-                        .show();
-                    Err(e)
-                }
-            }
-        }),
-    )
+fn main() {
+    let result = App::new().map_err(|e| e.to_string()).and_then(|app| {
+        run(
+            Options {
+                title: "Mozzie".into(),
+                size: (1140., 780.),
+                min_size: (920., 660.),
+                low_power: true,
+                ..Default::default()
+            },
+            app,
+        )
+    });
+    if let Err(e) = result {
+        rfd::MessageDialog::new()
+            .set_title("Mozzie could not open")
+            .set_description(e)
+            .show();
+    }
 }
 #[derive(Default)]
 struct Run {
@@ -55,73 +50,79 @@ struct App {
     journal: Journal,
     library: Library,
     detector: mozzie_core::detection::Detector,
-    origin: Instant,
-    next_poll: Instant,
-    stopped: mozzie_core::detection::StopList,
+    detection_started: Instant,
+    detection_poll: Instant,
+    stopped: bool,
     recent: Vec<n::ForegroundGame>,
     ignore_input: String,
-    consenting: bool,
-    elevated: bool,
     monitoring: bool,
     page: usize,
+    collapsed: bool,
     status: String,
     run: Run,
+    processes: Vec<n::ProcessInfo>,
     cpu: Option<n::CpuSample>,
     cpu_use: Option<f64>,
     sensor: Option<n::Sensor>,
     adapter: Option<n::Adapter>,
     last: Instant,
     motion: bool,
-    changed: Instant,
+
+    audit: Vec<String>,
     gpu_prev: Vec<n::GpuEngine>,
     gpu_use: Option<f64>,
 }
 impl App {
     fn new() -> n::NativeResult<Self> {
         let journal = Journal::open()?;
-        let library = Library::load()?;
+        let exists = Library::path()?.exists();
+        let mut library = Library::load()?;
+        if !exists {
+            library.ignore = mozzie_core::detection::BUILTIN
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        }
+
         Ok(Self {
             journal,
             library,
             detector: Default::default(),
-            origin: Instant::now(),
-            next_poll: Instant::now(),
-            stopped: Default::default(),
+            detection_started: Instant::now(),
+            detection_poll: Instant::now() - Duration::from_secs(3),
+            stopped: false,
             recent: vec![],
             ignore_input: String::new(),
-            consenting: false,
-            elevated: n::elevated().unwrap_or(false),
             monitoring: false,
             page: 0,
+            collapsed: false,
             status: String::new(),
             run: Run::default(),
+            processes: vec![],
             cpu: None,
             cpu_use: None,
             sensor: None,
             adapter: n::adapters().ok().and_then(|v| v.into_iter().next()),
             last: Instant::now() - Duration::from_secs(3),
             motion: true,
-            changed: Instant::now() - Duration::from_secs(1),
+
+            audit: vec![],
             gpu_prev: vec![],
             gpu_use: None,
         })
     }
-    fn restore(&mut self) {
-        if let Some(g) = &self.run.game {
-            self.stopped.stop(g.id);
-        }
-        self.undo();
+    fn profile(&self) -> Option<&Profile> {
+        Some(&self.library.boost)
     }
-    fn undo(&mut self) {
-        let game = self.run.game.take();
-        self.run = Run {
-            game,
-            ..Default::default()
-        };
+    fn restore(&mut self) {
+        self.stopped = true;
         self.monitoring = false;
-        self.gpu_prev.clear();
+        self.run.applied = false;
+        self.run.samples = Samples::default();
+        self.run.capture = None;
+        self.run.chain = None;
         self.status = match self.journal.restore_all() {
-            Ok(()) => "Boost ended. All changes restored.".into(),
+            Ok(()) => "Restored all changes.".into(),
             Err(_) => "Some changes need your attention.".into(),
         };
     }
@@ -139,7 +140,7 @@ impl App {
             for f in self.journal.failures().to_vec() {
                 ui.horizontal(|ui|{
  label(ui,&f.entry,16.,TEXT);
- if f.can_discard && ui.button(RichText::new("Discard").color(DANGER)).clicked() &&
+ if f.can_discard && ui.button("Discard").clicked() &&
  confirm("Discard this restore?",&format!("{}\n\nForget the saved value? This cannot be undone. A remaining monitor will be stopped first.",f.entry)){
  self.status=match self.journal.discard_failure(f.id){Ok(())=>"Entry discarded. Retry any older changes.".into(),Err(e)=>e.to_string()};
  }
@@ -149,72 +150,158 @@ impl App {
         });
     }
 }
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        let now = Instant::now();
-        if now >= self.next_poll {
-            self.next_poll = now + Duration::from_secs(2);
-            self.detect();
-        }
-        ctx.request_repaint_after(self.next_poll.saturating_duration_since(Instant::now()));
+
+impl rust_glass::App for App {
+    fn setup(&mut self, ctx: &mut Context) {
+        ctx.theme.dark = true;
+        ctx.theme.body_size = 16.;
+        ctx.theme.accent = Color::hex(0x2f7bff);
+        ctx.theme.glass_tint = 0.32;
+    }
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
         if self.last.elapsed() >= Duration::from_secs(1) {
             self.sample();
             self.last = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_secs(1).saturating_sub(self.last.elapsed()));
-    }
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let focused = ctx.input(|i| i.focused);
-        let old = self.page;
-        rail(ui, &mut self.page);
-        if self.page != old {
-            self.consenting = false;
-            self.changed = Instant::now();
+        ctx.theme.reduce_motion = !self.motion;
+        if self.detection_poll.elapsed() >= Duration::from_secs(2) {
+            self.detect();
+            self.detection_poll = Instant::now();
         }
-        CentralPanel::default().frame(Frame::new().fill(BG_DEEP).inner_margin(24)).show(ui,|ui|{
- ui.horizontal(|ui|{
- label(ui,PAGES[self.page],30.,TEXT);
- ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
- if ui.button("Restore all").clicked(){self.restore();}
- if self.monitoring{label(ui,"●  Monitoring",15.,JADE_LIGHT);}
- });
- });
- ui.add_space(12.);
- if self.motion && focused{
- let t=(self.changed.elapsed().as_secs_f32()/0.18).min(1.);
- if t<1.{ui.set_opacity(0.65+0.35*t*(2.-t));ctx.request_repaint();}
- }
- ScrollArea::vertical().id_salt(self.page).auto_shrink([false,false]).show(ui,|ui|{
- ui.spacing_mut().item_spacing.y=12.;
- if !self.status.is_empty(){ui.horizontal_wrapped(|ui|{if ui.small_button("Dismiss").clicked(){self.status.clear();}label(ui,&self.status,15.,BLUE_SOFT);});}
+        backdrop(ctx);
+        let screen = ctx.screen;
+        let h = screen.height() - 40.;
+        let open = ctx
+            .animate_bool(
+                Id::new("sidebar width"),
+                !self.collapsed,
+                Tuning::new(0.24, 1.0),
+            )
+            .clamp(0., 1.);
+        let width = 62. + 128. * open;
+        region(ctx, "sidebar toggle", rect(32., 30., width, 48.), |ui| {
+            ui.horizontal(|ui| {
+                let (icon, title) = if self.collapsed {
+                    (Icon::ChevronRight, "Expand sidebar")
+                } else {
+                    (Icon::ChevronLeft, "Collapse sidebar")
+                };
+                let toggle = ui.icon_button(icon).on_hover_text(ui, title);
+                ui.ctx.access_label(toggle.id, title);
+                if toggle.clicked() {
+                    self.collapsed = !self.collapsed;
+                    ui.ctx.request_repaint();
+                }
+                if open > 0.85 {
+                    ui.heading("Mozzie");
+                }
+            });
+        });
+        TabBar::new(&mut self.page, &PAGES).show_sidebar(
+            ctx,
+            Id::new("navigation"),
+            vec2(20. + width / 2., 279.),
+            open,
+        );
+        let left = width + 48.;
+        region(
+            ctx,
+            "content",
+            rect(left, 35., screen.width() - left - 32., h - 20.),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading(PAGES[self.page].1);
+                    if ui.button("Restore all").clicked() {
+                        self.restore();
+                    }
+                    if self.run.game.is_some() {
+                        label(ui, "Monitoring", 15., JADE_LIGHT);
+                    }
+                });
+                ui.space(12.);
+                ScrollArea::new().id(PAGES[self.page].1).fade(4.,10.).show(ui,|ui|{
+ if !self.status.is_empty(){card(ui,|ui|{ui.label(&self.status);if ui.button("Dismiss").clicked(){self.status.clear();}});}
  if matches!(self.page,0|4){self.recovery(ui);}
  match self.page{
  0=>self.dashboard(ui),1=>self.games(ui),2=>self.profiles(ui),3=>self.benchmark(ui),
  4=>card(ui,|ui|{
- label(ui,format!("{} changes recorded",self.journal.pending()),21.,TEXT);
- label(ui,"Changes are restored in reverse order when the game or Mozzie exits.",16.,TEXT_MUTED);
- if let Some(g)=&self.run.game{label(ui,format!("Tracking {}   •   PID {}",g.name,g.id.pid),16.,TEXT);}
+ ui.subheading(&format!("{} changes recorded",self.journal.pending()));
+ ui.secondary("Changes are restored in reverse order when the game or Mozzie exits.");
+ if let Some(g)=&self.run.game{ui.label(&format!("Monitoring {}   •   PID {}",g.name,g.id.pid));}
  }),
  _=>card(ui,|ui|{
- ui.checkbox(&mut self.motion,"Animate tabs and readings");
- label(ui,"Privacy",20.,TEXT);
- label(ui,"Profiles and recovery data stay on this PC. No telemetry or automatic downloads.",16.,TEXT_MUTED);
- label(ui,"Monitoring",20.,TEXT);
- label(ui,"ETW records successful Present calls. Frame intervals cover the last 60 seconds. Unavailable readings appear as a dash.",16.,TEXT_MUTED);
- self.ignore_settings(ui);
+ ui.toggle(&mut self.motion,"Interface motion");self.ignore_settings(ui);
+ ui.subheading("Privacy");
+ ui.secondary("Profiles and recovery data stay on this PC. No telemetry or automatic downloads.");
+ ui.subheading("Monitoring");
+ ui.secondary("ETW records successful Present calls. Frame intervals cover the last 60 seconds. Unavailable readings appear as a dash.");
  if let Some(a)=&self.adapter{label(ui,&a.name,16.,BLUE_SOFT);}
  })
  }
  });
- });
+            },
+        );
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+    fn close_requested(&mut self, _: &mut Context) -> bool {
         if let Err(e) = self.journal.restore_all() {
             rfd::MessageDialog::new()
                 .set_title("Pending restores saved for next launch")
                 .set_description(e.to_string())
                 .show();
         }
+        true
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires a GPU and an isolated APPDATA directory"]
+fn render_glass_pages() -> n::NativeResult<()> {
+    use rust_glass::headless::Headless;
+    let root = std::path::PathBuf::from(std::env::var("APPDATA")?);
+    assert!(root.ends_with("mozzie-render-test"));
+    assert!(!root.join("Mozzie/journal.json").exists());
+    let mut app = App::new()?;
+    let mut renderer = Headless::new(1140, 780, 1.0)?;
+    rust_glass::App::setup(&mut app, &mut renderer.ctx);
+    for (page, (_, name)) in PAGES.iter().enumerate() {
+        app.page = page;
+        renderer.step(&mut app, 1.0 / 60.0, &[]);
+        renderer.settle(&mut app, 0.4);
+        let pixels = renderer.pixels();
+        assert_eq!(pixels.len(), 1140 * 780 * 4);
+        assert!(pixels.as_chunks::<4>().0.iter().any(|px| px[0] > 200));
+        std::fs::write(root.join(format!("{name}.rgba")), pixels)?;
+    }
+    use rust_glass::input::Event;
+    let click = |r: &mut Headless, app: &mut App, x, y| {
+        r.step(
+            app,
+            0.016,
+            &[Event::PointerMoved(vec2(x, y)), Event::PointerDown],
+        );
+        r.step(app, 0.016, &[Event::PointerUp]);
+        r.settle(app, 0.6);
+    };
+    click(&mut renderer, &mut app, 50., 48.);
+    assert!(app.collapsed);
+    click(&mut renderer, &mut app, 52., 124.);
+    assert_eq!(app.page, 0);
+    std::fs::write(root.join("Collapsed.rgba"), renderer.pixels())?;
+    renderer.step(&mut app, 0.016, &[Event::PointerDown]);
+    for i in 1..=12 {
+        renderer.step(
+            &mut app,
+            0.016,
+            &[Event::PointerMoved(vec2(52., 124. + 10. * i as f32))],
+        );
+    }
+    renderer.settle(&mut app, 0.3);
+    renderer.step(&mut app, 0.016, &[Event::PointerUp]);
+    assert_eq!(app.page, 2);
+    click(&mut renderer, &mut app, 50., 48.);
+    assert!(!app.collapsed);
+    assert_eq!(app.page, 2);
+    Ok(())
 }

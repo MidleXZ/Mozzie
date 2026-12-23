@@ -6,46 +6,51 @@ fn choose<T: Copy + PartialEq>(
     field: &mut Option<T>,
     options: &[(T, &str)],
 ) {
+    let mut labels = vec!["Leave unchanged"];
+    labels.extend(options.iter().map(|(_, name)| *name));
+    let mut index = options
+        .iter()
+        .position(|(v, _)| Some(*v) == *field)
+        .map_or(0, |i| i + 1);
     ui.horizontal(|ui| {
-        ui.add_sized([148., 32.], Label::new(title));
-        ComboBox::from_id_salt(title)
-            .width(235.)
-            .selected_text(
-                options
-                    .iter()
-                    .find(|(v, _)| Some(*v) == *field)
-                    .map_or("Leave unchanged", |v| v.1),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(field, None, "Leave unchanged");
-                for &(v, t) in options {
-                    ui.selectable_value(field, Some(v), t);
-                }
-            });
+        ui.vertical(155., |ui| {
+            ui.label(title);
+        });
+        if ComboBox::new(&mut index, &labels).width(240.).show(ui) {
+            *field = index.checked_sub(1).map(|i| options[i].0);
+        }
     });
 }
 impl App {
+    pub fn games(&mut self, ui: &mut Ui) {
+        if let Some(g) = self.run.game.clone() {
+            ui.heading(&format!("Current game: {}", g.name));
+        }
+        for game in self.recent.clone() {
+            ui.horizontal(|ui| {
+                ui.label(&game.name);
+                if ui.button("Not a game").clicked() {
+                    self.ignore_game(&game.name);
+                }
+            });
+        }
+        if self.recent.is_empty() {
+            ui.secondary("Waiting for a fullscreen game.");
+        }
+    }
     fn approve(&mut self) -> bool {
-        let p = &self.library.boost;
-        let Some(g) = &self.run.game else {
+        let (Some(p), Some(g)) = (self.profile(), &self.run.game) else {
             return false;
         };
         if p.changes(g.id).is_empty() {
             self.status = "Select at least one profile change first.".into();
             return false;
         }
-        for change in description(p).lines() {
-            if !confirm(
-                "Apply manual change?",
-                &format!(
-                    "Apply {change} to {} (PID {})? Mozzie restores changes on exit.",
-                    g.name, g.id.pid
-                ),
-            ) {
-                return false;
-            }
+        let summary=format!("Apply to {} (PID {})?\n\n{}\n\nMozzie will record previous values and restore them when monitoring ends.",g.name,g.id.pid,description(p));
+        if !confirm("Apply profile", &summary) {
+            return false;
         }
-        match self.journal.apply_approved(p, g) {
+        match self.journal.apply_approved(&self.library.boost, g) {
             Ok(n) => {
                 self.run.applied = true;
                 self.status = format!("Applied {n} changes.");
@@ -58,30 +63,18 @@ impl App {
         }
     }
     pub fn profiles(&mut self, ui: &mut Ui) {
-        let mut next = self.library.clone();
-        let p = &mut next.boost;
+        let previous = self.library.boost.clone();
+        let p = &mut self.library.boost;
         card(ui, |ui| {
-            label(
-                ui,
-                if self.consenting {
-                    "Automatic boost consent"
-                } else {
-                    "Global boost profile"
-                },
-                21.,
-                TEXT,
-            );
-            ui.label("Choose the changes to apply to every detected game. Unchecked settings stay unchanged.");
+            label(ui, "Global boost profile", 21., TEXT);
             let mut plans = vec![
                 (Plan::Balanced, "Balanced"),
                 (Plan::HighPerformance, "High performance"),
             ];
-            if p.power == Some(Plan::UltimatePerformance)
-                || n::installed_schemes().is_ok_and(|v| {
-                    v.iter()
-                        .any(|g| g == n::PowerPlan::UltimatePerformance.guid())
-                })
-            {
+            if n::installed_schemes().is_ok_and(|v| {
+                v.iter()
+                    .any(|g| g == n::PowerPlan::UltimatePerformance.guid())
+            }) {
                 plans.push((Plan::UltimatePerformance, "Ultimate performance"));
             }
             choose(ui, "Power plan", &mut p.power, &plans);
@@ -107,79 +100,35 @@ impl App {
             );
             ui.checkbox(&mut p.timer_1ms, "Request 1 ms timer resolution");
         });
-        if next.boost != self.library.boost
-            && (self.consenting
-                || confirm(
-                    "Save this profile edit?",
-                    &format!(
-                        "Current profile:\n{}\n\nNew profile:\n{}\n\nAutomatic boost will require fresh consent.",
-                        description(&self.library.boost),description(&next.boost)
-                    ),
-                ))
-        {
-            next.accepted = None;
-            next.auto_boost = false;
-            if self.save_settings(next) {
-                if self.run.applied {
-                    self.undo();
+        if self.library.boost != previous {
+            if confirm(
+                "Change global boost profile?",
+                &description(&self.library.boost),
+            ) {
+                self.library.accepted = None;
+                self.library.auto_boost = false;
+                self.restore();
+                if let Err(e) = self.library.save() {
+                    self.status = e.to_string();
                 }
-                self.status =
-                    "Profile saved. Review settings before enabling automatic boost.".into();
+            } else {
+                self.library.boost = previous;
             }
         }
-        if self.consenting || !self.library.consent_valid() {
-            card(ui, |ui| {
-                label(ui, "Review automatic changes", 19., TEXT);
-                ui.label("Current Windows values are shown below. The settings above apply until the game exits or you stop boost.");
-                current_values(ui, self.run.game.as_ref().map(|g| g.id));
-                if ui
-                    .add_enabled(
-                        self.library.boost != Profile::default(),
-                        Button::new("Accept and enable auto boost"),
-                    )
-                    .clicked()
-                {
-                    let mut next = self.library.clone();
-                    next.accepted = Some(next.boost.clone());
-                    next.auto_boost = true;
-                    if self.save_settings(next) {
-                        self.consenting = false;
-                        self.status = "Automatic boost enabled.".into();
-                        self.page = 0;
-                    }
-                }
-                if self.consenting && ui.button("Keep auto boost off").clicked() {
-                    self.consenting = false;
-                    self.page = 0;
-                }
-            });
-        }
-        if !self.consenting
-            && self.run.game.is_some()
-            && !self.run.applied
-            && self.run.capture.is_none()
-            && self.run.baseline.is_none()
-            && ui.button("Apply profile manually").clicked()
-        {
-            self.approve();
-        }
+        self.consent(ui);
     }
     pub fn benchmark(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             label(ui, "Compare two 60-second runs", 21., TEXT);
             label(ui,"Repeat the same scene and camera path. Start with the profile off, then approve the changes for the second capture.",16.,TEXT_MUTED);
             if let Some(c) = &self.run.result {
-                ui.columns(2, |cols| {
-                    for (col, (title, m)) in cols
-                        .iter_mut()
-                        .zip([("Before", c.before), ("After", c.after)])
-                    {
-                        card(col, |ui| {
-                            label(ui, title, 18., BLUE_SOFT);
-                            label(ui, format!("{:.1} FPS", m.average_fps), 30., TEXT);
-                            label(ui, format!("1% low   {:.1} FPS", m.low_1), 16., TEXT_MUTED);
-                        });
-                    }
+                ui.grid(2, 12., |col, i| {
+                    let (title, m) = [("Before", c.before), ("After", c.after)][i];
+                    card(col, |ui| {
+                        label(ui, title, 18., BLUE_SOFT);
+                        label(ui, format!("{:.1} FPS", m.average_fps), 30., TEXT);
+                        label(ui, format!("1% low   {:.1} FPS", m.low_1), 16., TEXT_MUTED);
+                    });
                 });
                 label(
                     ui,
@@ -234,8 +183,8 @@ impl App {
                     16.,
                     TEXT_MUTED,
                 );
-                if primary(ui, "Open dashboard") {
-                    self.page = 0;
+                if primary(ui, "Open games") {
+                    self.page = 1;
                 }
             }
         });
@@ -266,58 +215,5 @@ fn description(p: &Profile) -> String {
     if p.timer_1ms {
         lines.push("1 ms timer request");
     }
-    if lines.is_empty() {
-        return "Leave all settings unchanged".into();
-    }
     lines.join("\n")
-}
-
-fn current_values(ui: &mut Ui, id: Option<n::ProcessId>) {
-    let power = n::active_scheme().ok().map(|guid| {
-        [
-            n::PowerPlan::Balanced,
-            n::PowerPlan::HighPerformance,
-            n::PowerPlan::UltimatePerformance,
-        ]
-        .into_iter()
-        .find(|plan| plan.guid().eq_ignore_ascii_case(&guid))
-        .map_or(guid, |plan| format!("{plan:?}"))
-    });
-    let priority = id.and_then(|id| n::priority(id).ok()).map(|v| match v {
-        0x20 => "Normal",
-        0x8000 => "Above normal",
-        0x80 => "High",
-        0x40 => "Idle",
-        0x4000 => "Below normal",
-        0x100 => "Realtime (unsupported)",
-        _ => "Unknown",
-    });
-    let affinity = id
-        .and_then(|id| n::affinity(id).ok())
-        .map(|mask| format!("{} logical processors (mask {mask:#X})", mask.count_ones()));
-    let mode = n::game_mode().ok().map(|v| match v {
-        1 => "On",
-        0 => "Off",
-        _ => "System default",
-    });
-    let timer = n::timer_active()
-        .ok()
-        .map(|on| if on { "Requested" } else { "Off" });
-    let missing = if id.is_none() {
-        "Available when a game is detected"
-    } else {
-        "Unavailable"
-    };
-    for (name, value) in [
-        ("Power plan", power.as_deref().unwrap_or("Unavailable")),
-        ("Process priority", priority.unwrap_or(missing)),
-        (
-            "Physical cores / affinity",
-            affinity.as_deref().unwrap_or(missing),
-        ),
-        ("Game Mode", mode.unwrap_or("Unavailable")),
-        ("Mozzie 1 ms timer", timer.unwrap_or("Unavailable")),
-    ] {
-        ui.label(format!("{name}: {value}"));
-    }
 }

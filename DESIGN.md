@@ -1,11 +1,10 @@
 # Mozzie design language
 
 - Keep live readings legible at a glance. Pair statuses with icons and labels.
-- Use a left icon rail, lightly filled icons and an 8 px grid.
-- Give panels and cards 14 px corners and a 1 px border.
-- Use Segoe UI Variable at 16 px for body text, with semibold headings.
+- Use Rust Glass navigation, controls and translucent panels over a navy backdrop.
+- Use the framework's rounded glass edges and 16 px body text.
 - Emphasize jade FPS and a blue frame-time plot with a jade 1% low line.
-- Ease tab and value changes over 180 ms. Stop motion when idle or hidden.
+- Use Rust Glass springs and respect reduced motion. Stop motion when idle.
 - Require keyboard access and WCAG AA text contrast. Never invent performance data.
 
 | Token | Value |
