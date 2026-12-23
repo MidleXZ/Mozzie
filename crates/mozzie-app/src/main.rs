@@ -125,6 +125,49 @@ impl App {
             Err(_) => "Some changes need your attention.".into(),
         };
     }
+    fn content(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 12.;
+        if !self.status.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Dismiss").clicked() {
+                    self.status.clear();
+                }
+                label(ui, &self.status, 15., BLUE_SOFT);
+            });
+        }
+        if matches!(self.page, 0 | 4) {
+            self.recovery(ui);
+        }
+        match self.page {
+            0 => self.dashboard(ui),
+            1 => card(ui, |ui| self.games(ui)),
+            2 => self.profiles(ui),
+            3 => self.benchmark(ui),
+            4 => card(ui, |ui| {
+                label(
+                    ui,
+                    format!("{} changes recorded", self.journal.pending()),
+                    21.,
+                    TEXT,
+                );
+                label(
+                    ui,
+                    "Changes are restored in reverse order when the game or Mozzie exits.",
+                    16.,
+                    TEXT_MUTED,
+                );
+                if let Some(g) = &self.run.game {
+                    label(
+                        ui,
+                        format!("Tracking {}   •   PID {}", g.name, g.id.pid),
+                        16.,
+                        TEXT,
+                    );
+                }
+            }),
+            _ => self.settings(ui),
+        }
+    }
     fn recovery(&mut self, ui: &mut Ui) {
         if self.journal.failures().is_empty() {
             return;
@@ -167,47 +210,41 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let focused = ctx.input(|i| i.focused);
         let old = self.page;
+        backdrop(ui);
         rail(ui, &mut self.page);
         if self.page != old {
             self.consenting = false;
             self.changed = Instant::now();
         }
-        CentralPanel::default().frame(Frame::new().fill(BG_DEEP).inner_margin(24)).show(ui,|ui|{
- ui.horizontal(|ui|{
- label(ui,PAGES[self.page],30.,TEXT);
- ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
- if ui.button("Restore all").clicked(){self.restore();}
- if self.monitoring{label(ui,"●  Monitoring",15.,JADE_LIGHT);}
- });
- });
- ui.add_space(12.);
- if self.motion && focused{
- let t=(self.changed.elapsed().as_secs_f32()/0.18).min(1.);
- if t<1.{ui.set_opacity(0.65+0.35*t*(2.-t));ctx.request_repaint();}
- }
- ScrollArea::vertical().id_salt(self.page).auto_shrink([false,false]).show(ui,|ui|{
- ui.spacing_mut().item_spacing.y=12.;
- if !self.status.is_empty(){ui.horizontal_wrapped(|ui|{if ui.small_button("Dismiss").clicked(){self.status.clear();}label(ui,&self.status,15.,BLUE_SOFT);});}
- if matches!(self.page,0|4){self.recovery(ui);}
- match self.page{
- 0=>self.dashboard(ui),1=>self.games(ui),2=>self.profiles(ui),3=>self.benchmark(ui),
- 4=>card(ui,|ui|{
- label(ui,format!("{} changes recorded",self.journal.pending()),21.,TEXT);
- label(ui,"Changes are restored in reverse order when the game or Mozzie exits.",16.,TEXT_MUTED);
- if let Some(g)=&self.run.game{label(ui,format!("Tracking {}   •   PID {}",g.name,g.id.pid),16.,TEXT);}
- }),
- _=>card(ui,|ui|{
- ui.checkbox(&mut self.motion,"Animate tabs and readings");
- label(ui,"Privacy",20.,TEXT);
- label(ui,"Profiles and recovery data stay on this PC. No telemetry or automatic downloads.",16.,TEXT_MUTED);
- label(ui,"Monitoring",20.,TEXT);
- label(ui,"ETW records successful Present calls. Frame intervals cover the last 60 seconds. Unavailable readings appear as a dash.",16.,TEXT_MUTED);
- self.ignore_settings(ui);
- if let Some(a)=&self.adapter{label(ui,&a.name,16.,BLUE_SOFT);}
- })
- }
- });
- });
+        CentralPanel::default()
+            .frame(Frame::new().inner_margin(16))
+            .show(ui, |ui| {
+                glass_panel(ui, 12, |ui| {
+                    ui.horizontal(|ui| {
+                        label(ui, PAGES[self.page], 30., TEXT);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Restore all").clicked() {
+                                self.restore();
+                            }
+                            if self.monitoring {
+                                label(ui, "●  Monitoring", 15., JADE_LIGHT);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(8.);
+                if self.motion && focused {
+                    let t = (self.changed.elapsed().as_secs_f32() / 0.18).min(1.);
+                    if t < 1. {
+                        ui.set_opacity(0.94 + 0.06 * t * (2. - t));
+                        ctx.request_repaint();
+                    }
+                }
+                ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.content(ui));
+            });
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         if let Err(e) = self.journal.restore_all() {

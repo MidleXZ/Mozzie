@@ -90,7 +90,7 @@ impl App {
     }
 
     pub fn dashboard(&mut self, ui: &mut Ui) {
-        self.auto_controls(ui);
+        card(ui, |ui| self.auto_controls(ui));
         let values = self.run.samples.frame_times_ms();
         let metrics = mozzie_core::stats::summarize(&values);
         let show = |m: Option<f64>| m.map_or("—".into(), |n| format!("{n:.1}"));
@@ -99,7 +99,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(166.);
                     label(ui, "Average FPS", 16., TEXT_MUTED);
-                    label(ui, show(metrics.map(|m| m.average_fps)), 52., JADE);
+                    label(ui, show(metrics.map(|m| m.average_fps)), 52., JADE_LIGHT);
                     for (title, v) in [
                         ("1% low", metrics.map(|m| m.low_1)),
                         ("0.1% low", metrics.map(|m| m.low_01)),

@@ -181,34 +181,134 @@ impl App {
         }
     }
 
-    pub fn ignore_settings(&mut self, ui: &mut Ui) {
-        ui.label("Frame monitoring needs administrator access to ETW. Detection and boost work without it. FPS stays blank until monitoring starts.");
-        ui.heading("Ignored applications");
+    pub fn settings(&mut self, ui: &mut Ui) {
+        glass_panel(ui, 16, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    section_title(ui, "Animate tabs and readings");
+                    label(
+                        ui,
+                        "Smooth transitions when switching tabs or updating readings.",
+                        13.,
+                        TEXT_MUTED,
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    motion_switch(ui, &mut self.motion)
+                });
+            });
+        });
+        glass_panel(ui, 16, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            section_title(ui, "Privacy");
+            label(
+                ui,
+                "Profiles and recovery data stay on this PC. No telemetry or automatic downloads.",
+                13.,
+                TEXT_MUTED,
+            );
+        });
+        glass_panel(ui, 16, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            section_title(ui, "Monitoring");
+            label(ui, "Detection and boost work without admin rights. FPS requires administrator access to ETW.", 13., TEXT_MUTED);
+            label(ui, "Frame times cover successful Present calls over the last 60 seconds. A dash means data is unavailable.", 13., TEXT_MUTED);
+            if let Some(adapter) = &self.adapter {
+                label(ui, &adapter.name, 13., TEXT_MUTED);
+            }
+        });
+        glass_panel(ui, 16, |ui| self.ignore_settings(ui));
+    }
+
+    fn ignore_settings(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 8.;
+        section_title(ui, "Ignored applications");
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut self.ignore_input).hint_text("application.exe"));
+            let width = ui.available_width() - 80.;
+            ui.add_sized(
+                [width, 36.],
+                TextEdit::singleline(&mut self.ignore_input)
+                    .font(FontId::proportional(13.))
+                    .margin(Margin::symmetric(12, 0))
+                    .align(Align2::LEFT_CENTER)
+                    .min_size(vec2(width, 36.))
+                    .hint_text(RichText::new("application.exe").size(13.).color(TEXT_MUTED)),
+            )
+            .accessible_name("Executable name to ignore");
             let name = self.ignore_input.trim().to_owned();
+            let valid = name.len() > 4
+                && name.to_ascii_lowercase().ends_with(".exe")
+                && !name.contains(['/', '\\', ':']);
             if ui
-                .add_enabled(
-                    name.len() > 4
-                        && name.to_ascii_lowercase().ends_with(".exe")
-                        && !name.contains(['/', '\\', ':']),
-                    Button::new("Add"),
-                )
+                .add_enabled(valid, Button::new("Add").min_size(vec2(72., 36.)))
                 .clicked()
             {
                 self.ignore_game(&name);
                 self.ignore_input.clear();
             }
         });
-        for name in self.library.ignore.clone() {
-            ui.horizontal(|ui| {
-                if ui.button("Remove").clicked() {
-                    let mut next = self.library.clone();
-                    next.ignore.retain(|s| !s.eq_ignore_ascii_case(&name));
-                    self.save_settings(next);
+        ui.spacing_mut().scroll = style::ScrollStyle::solid();
+        ui.spacing_mut().scroll.foreground_color = true;
+        ui.spacing_mut().item_spacing.y = 0.;
+        ui.spacing_mut().interact_size.y = 28.;
+        let mut remove = None;
+        ScrollArea::vertical()
+            .id_salt("ignored-apps")
+            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .max_height(192.)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for name in &self.library.ignore {
+                    ui.push_id(name, |ui| {
+                        ui.horizontal(|ui| {
+                            let (row, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width() - 40., 32.),
+                                Sense::hover(),
+                            );
+                            ui.painter()
+                                .with_clip_rect(row.intersect(ui.clip_rect()))
+                                .text(
+                                    row.left_center() + vec2(4., 0.),
+                                    Align2::LEFT_CENTER,
+                                    name,
+                                    FontId::proportional(13.),
+                                    TEXT_MUTED,
+                                );
+                            let action = format!("Remove {name} from ignored applications");
+                            let (rect, response) =
+                                ui.allocate_exact_size(vec2(28., 28.), Sense::click());
+                            response
+                                .widget_info(|| WidgetInfo::labeled(Role::Button, true, &action));
+                            let response = response.accessible_name(&action).on_hover_text(&action);
+                            let color = if response.hovered() || response.has_focus() {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    8.,
+                                    (1., DANGER),
+                                    StrokeKind::Inside,
+                                );
+                                DANGER
+                            } else {
+                                TEXT_MUTED
+                            };
+                            for d in [vec2(4., 4.), vec2(4., -4.)] {
+                                ui.painter().line_segment(
+                                    [rect.center() - d, rect.center() + d],
+                                    (1.6, color),
+                                );
+                            }
+                            if response.clicked() {
+                                remove = Some(name.clone());
+                            }
+                        });
+                    });
                 }
-                ui.label(name);
             });
+        if let Some(name) = remove {
+            let mut next = self.library.clone();
+            next.ignore.retain(|s| !s.eq_ignore_ascii_case(&name));
+            self.save_settings(next);
         }
     }
 }
