@@ -6,22 +6,19 @@ fn choose<T: Copy + PartialEq>(
     field: &mut Option<T>,
     options: &[(T, &str)],
 ) {
+    let mut labels = vec!["Leave unchanged"];
+    labels.extend(options.iter().map(|(_, name)| *name));
+    let mut index = options
+        .iter()
+        .position(|(v, _)| Some(*v) == *field)
+        .map_or(0, |i| i + 1);
     ui.horizontal(|ui| {
-        ui.add_sized([148., 32.], Label::new(title));
-        ComboBox::from_id_salt(title)
-            .width(235.)
-            .selected_text(
-                options
-                    .iter()
-                    .find(|(v, _)| Some(*v) == *field)
-                    .map_or("Leave unchanged", |v| v.1),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(field, None, "Leave unchanged");
-                for &(v, t) in options {
-                    ui.selectable_value(field, Some(v), t);
-                }
-            });
+        ui.vertical(155., |ui| {
+            ui.label(title);
+        });
+        if ComboBox::new(&mut index, &labels).width(240.).show(ui) {
+            *field = index.checked_sub(1).map(|i| options[i].0);
+        }
     });
 }
 impl App {
@@ -133,10 +130,9 @@ impl App {
                 ui.label("Current Windows values are shown below. The settings above apply until the game exits or you stop boost.");
                 current_values(ui, self.run.game.as_ref().map(|g| g.id));
                 if ui
-                    .add_enabled(
-                        self.library.boost != Profile::default(),
-                        Button::new("Accept and enable auto boost"),
-                    )
+                    .add_enabled(self.library.boost != Profile::default(), |ui| {
+                        ui.prominent_button("Accept and enable auto boost")
+                    })
                     .clicked()
                 {
                     let mut next = self.library.clone();
@@ -169,17 +165,13 @@ impl App {
             label(ui, "Compare two 60-second runs", 21., TEXT);
             label(ui,"Repeat the same scene and camera path. Start with the profile off, then approve the changes for the second capture.",16.,TEXT_MUTED);
             if let Some(c) = &self.run.result {
-                ui.columns(2, |cols| {
-                    for (col, (title, m)) in cols
-                        .iter_mut()
-                        .zip([("Before", c.before), ("After", c.after)])
-                    {
-                        card(col, |ui| {
-                            label(ui, title, 18., BLUE_SOFT);
-                            label(ui, format!("{:.1} FPS", m.average_fps), 30., TEXT);
-                            label(ui, format!("1% low   {:.1} FPS", m.low_1), 16., TEXT_MUTED);
-                        });
-                    }
+                ui.grid(2, 12., |col, i| {
+                    let (title, m) = [("Before", c.before), ("After", c.after)][i];
+                    card(col, |ui| {
+                        label(ui, title, 18., BLUE_SOFT);
+                        label(ui, format!("{:.1} FPS", m.average_fps), 30., TEXT);
+                        label(ui, format!("1% low   {:.1} FPS", m.low_1), 16., TEXT_MUTED);
+                    });
                 });
                 label(
                     ui,
@@ -318,6 +310,6 @@ fn current_values(ui: &mut Ui, id: Option<n::ProcessId>) {
         ("Game Mode", mode.unwrap_or("Unavailable")),
         ("Mozzie 1 ms timer", timer.unwrap_or("Unavailable")),
     ] {
-        ui.label(format!("{name}: {value}"));
+        ui.label(&format!("{name}: {value}"));
     }
 }

@@ -4,7 +4,6 @@ mod automatic;
 mod monitor;
 mod pages;
 mod theme;
-use eframe::egui::*;
 use mozzie_core::{
     benchmark::{Baseline, Capture, Comparison},
     journal::Journal,
@@ -12,33 +11,29 @@ use mozzie_core::{
     stats::Window as Samples,
 };
 use mozzie_native as n;
+use rust_glass::prelude::*;
 use std::time::{Duration, Instant};
 use theme::*;
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_inner_size([1140., 780.])
-            .with_min_inner_size([920., 660.]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Mozzie",
-        options,
-        Box::new(|cc| {
-            setup(&cc.egui_ctx);
-            match App::new() {
-                Ok(app) => Ok(Box::new(app)),
-                Err(e) => {
-                    rfd::MessageDialog::new()
-                        .set_title("Mozzie could not open")
-                        .set_description(e.to_string())
-                        .show();
-                    Err(e)
-                }
-            }
-        }),
-    )
+fn main() {
+    let result = App::new().map_err(|e| e.to_string()).and_then(|app| {
+        run(
+            Options {
+                title: "Mozzie".into(),
+                size: (1140., 780.),
+                min_size: (920., 660.),
+                low_power: true,
+                ..Default::default()
+            },
+            app,
+        )
+    });
+    if let Err(e) = result {
+        rfd::MessageDialog::new()
+            .set_title("Mozzie could not open")
+            .set_description(e)
+            .show();
+    }
 }
 #[derive(Default)]
 struct Run {
@@ -72,7 +67,6 @@ struct App {
     adapter: Option<n::Adapter>,
     last: Instant,
     motion: bool,
-    changed: Instant,
     gpu_prev: Vec<n::GpuEngine>,
     gpu_use: Option<f64>,
 }
@@ -101,7 +95,6 @@ impl App {
             adapter: n::adapters().ok().and_then(|v| v.into_iter().next()),
             last: Instant::now() - Duration::from_secs(3),
             motion: true,
-            changed: Instant::now() - Duration::from_secs(1),
             gpu_prev: vec![],
             gpu_use: None,
         })
@@ -125,49 +118,6 @@ impl App {
             Err(_) => "Some changes need your attention.".into(),
         };
     }
-    fn content(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 12.;
-        if !self.status.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Dismiss").clicked() {
-                    self.status.clear();
-                }
-                label(ui, &self.status, 15., BLUE_SOFT);
-            });
-        }
-        if matches!(self.page, 0 | 4) {
-            self.recovery(ui);
-        }
-        match self.page {
-            0 => self.dashboard(ui),
-            1 => card(ui, |ui| self.games(ui)),
-            2 => self.profiles(ui),
-            3 => self.benchmark(ui),
-            4 => card(ui, |ui| {
-                label(
-                    ui,
-                    format!("{} changes recorded", self.journal.pending()),
-                    21.,
-                    TEXT,
-                );
-                label(
-                    ui,
-                    "Changes are restored in reverse order when the game or Mozzie exits.",
-                    16.,
-                    TEXT_MUTED,
-                );
-                if let Some(g) = &self.run.game {
-                    label(
-                        ui,
-                        format!("Tracking {}   •   PID {}", g.name, g.id.pid),
-                        16.,
-                        TEXT,
-                    );
-                }
-            }),
-            _ => self.settings(ui),
-        }
-    }
     fn recovery(&mut self, ui: &mut Ui) {
         if self.journal.failures().is_empty() {
             return;
@@ -182,7 +132,7 @@ impl App {
             for f in self.journal.failures().to_vec() {
                 ui.horizontal(|ui|{
  label(ui,&f.entry,16.,TEXT);
- if f.can_discard && ui.button(RichText::new("Discard").color(DANGER)).clicked() &&
+ if f.can_discard && ui.button("Discard").clicked() &&
  confirm("Discard this restore?",&format!("{}\n\nForget the saved value? This cannot be undone. A remaining monitor will be stopped first.",f.entry)){
  self.status=match self.journal.discard_failure(f.id){Ok(())=>"Entry discarded. Retry any older changes.".into(),Err(e)=>e.to_string()};
  }
@@ -192,66 +142,101 @@ impl App {
         });
     }
 }
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+
+impl rust_glass::App for App {
+    fn setup(&mut self, ctx: &mut Context) {
+        ctx.theme.dark = true;
+        ctx.theme.body_size = 16.;
+        ctx.theme.accent = Color::hex(0x2f7bff);
+        ctx.theme.glass_tint = 0.32;
+    }
+    fn background_tick(&mut self) -> Option<Instant> {
         let now = Instant::now();
         if now >= self.next_poll {
             self.next_poll = now + Duration::from_secs(2);
             self.detect();
         }
-        ctx.request_repaint_after(self.next_poll.saturating_duration_since(Instant::now()));
+
         if self.last.elapsed() >= Duration::from_secs(1) {
             self.sample();
             self.last = Instant::now();
         }
-        ctx.request_repaint_after(Duration::from_secs(1).saturating_sub(self.last.elapsed()));
+        Some(self.next_poll.min(self.last + Duration::from_secs(1)))
     }
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let focused = ctx.input(|i| i.focused);
-        let old = self.page;
-        backdrop(ui);
-        rail(ui, &mut self.page);
-        if self.page != old {
-            self.consenting = false;
-            self.changed = Instant::now();
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        if let Some(next) = self.background_tick() {
+            ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
         }
-        CentralPanel::default()
-            .frame(Frame::new().inner_margin(16))
-            .show(ui, |ui| {
-                glass_panel(ui, 12, |ui| {
-                    ui.horizontal(|ui| {
-                        label(ui, PAGES[self.page], 30., TEXT);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Restore all").clicked() {
-                                self.restore();
-                            }
-                            if self.monitoring {
-                                label(ui, "●  Monitoring", 15., JADE_LIGHT);
-                            }
-                        });
-                    });
-                });
-                ui.add_space(8.);
-                if self.motion && focused {
-                    let t = (self.changed.elapsed().as_secs_f32() / 0.18).min(1.);
-                    if t < 1. {
-                        ui.set_opacity(0.94 + 0.06 * t * (2. - t));
-                        ctx.request_repaint();
-                    }
+        ctx.theme.reduce_motion = !self.motion;
+        backdrop(ctx);
+        let screen = ctx.screen;
+        let h = screen.height() - 40.;
+        Panel::new("navigation", rect(20., 20., 206., h))
+            .padding(16.)
+            .show(ctx, |ui| {
+                ui.heading("Mozzie");
+                ui.space(20.);
+                if nav_list(ui, &mut self.page, &PAGES) {
+                    self.consenting = false;
                 }
-                ScrollArea::vertical()
-                    .id_salt(self.page)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.content(ui));
+                ui.space(24.);
+                ui.separator();
+                ui.space(12.);
+                if ui.button("Restore all").clicked() {
+                    self.restore();
+                }
+                if let Some(game) = &self.run.game {
+                    label(
+                        ui,
+                        if self.monitoring {
+                            "Monitoring"
+                        } else {
+                            "Detected"
+                        },
+                        15.,
+                        JADE_LIGHT,
+                    );
+                    ui.label(&game.name);
+                }
             });
+        region(
+            ctx,
+            "content",
+            rect(254., 35., screen.width() - 286., h - 20.),
+            |ui| {
+                ui.heading(PAGES[self.page].1);
+                ui.space(12.);
+                ScrollArea::new().id(PAGES[self.page].1).fade(4.,10.).show(ui,|ui|{
+ if !self.status.is_empty(){card(ui,|ui|{ui.label(&self.status);if ui.button("Dismiss").clicked(){self.status.clear();}});}
+ if matches!(self.page,0|4){self.recovery(ui);}
+ match self.page{
+ 0=>self.dashboard(ui),1=>self.games(ui),2=>self.profiles(ui),3=>self.benchmark(ui),
+ 4=>card(ui,|ui|{
+ ui.subheading(&format!("{} changes recorded",self.journal.pending()));
+ ui.secondary("Changes are restored in reverse order when the game or Mozzie exits.");
+ if let Some(g)=&self.run.game{ui.label(&format!("Tracking {}   •   PID {}",g.name,g.id.pid));}
+ }),
+ _=>card(ui,|ui|{
+ ui.toggle(&mut self.motion,"Interface motion");
+ ui.subheading("Privacy");
+ ui.secondary("Profiles and recovery data stay on this PC. No telemetry or automatic downloads.");
+ ui.subheading("Monitoring");
+ ui.secondary("ETW records successful Present calls. Frame intervals cover the last 60 seconds. Unavailable readings appear as a dash.");
+ self.ignore_settings(ui);
+ if let Some(a)=&self.adapter{label(ui,&a.name,16.,BLUE_SOFT);}
+ })
+ }
+ });
+            },
+        );
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+    fn close_requested(&mut self, _: &mut Context) -> bool {
         if let Err(e) = self.journal.restore_all() {
             rfd::MessageDialog::new()
                 .set_title("Pending restores saved for next launch")
                 .set_description(e.to_string())
                 .show();
         }
+        true
     }
 }

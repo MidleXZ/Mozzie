@@ -90,80 +90,56 @@ impl App {
     }
 
     pub fn dashboard(&mut self, ui: &mut Ui) {
-        card(ui, |ui| self.auto_controls(ui));
+        self.auto_controls(ui);
+        ui.space(8.);
         let values = self.run.samples.frame_times_ms();
         let metrics = mozzie_core::stats::summarize(&values);
         let show = |m: Option<f64>| m.map_or("—".into(), |n| format!("{n:.1}"));
         card(ui, |ui| {
+            let width = ui.available_width();
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(166.);
-                    label(ui, "Average FPS", 16., TEXT_MUTED);
+                ui.vertical(160., |ui| {
+                    ui.secondary("Average FPS");
                     label(ui, show(metrics.map(|m| m.average_fps)), 52., JADE_LIGHT);
-                    for (title, v) in [
-                        ("1% low", metrics.map(|m| m.low_1)),
-                        ("0.1% low", metrics.map(|m| m.low_01)),
-                    ] {
-                        ui.horizontal(|ui| {
-                            label(ui, title, 15., TEXT_MUTED);
-                            label(ui, show(v), 18., TEXT);
-                        });
-                    }
+                    ui.label(&format!("1% low     {}", show(metrics.map(|m| m.low_1))));
+                    ui.label(&format!("0.1% low  {}", show(metrics.map(|m| m.low_01))));
                 });
-                ui.vertical(|ui| {
+                ui.vertical(width - 184., |ui| {
                     ui.horizontal(|ui| {
                         label(ui, "Frame time  ·  ms", 17., BLUE_SOFT);
                         label(ui, "—  1% low", 14., JADE_LIGHT);
                     });
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 148.), Sense::hover());
-                    let p = ui.painter();
-                    for n in 0..=4 {
-                        let y = r.top() + r.height() * n as f32 / 4.;
-                        p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], (1., BORDER));
+                    let r = ui.allocate(vec2(ui.available_width(), 144.));
+                    let mut p = ui.painter();
+                    for i in 0..=4 {
+                        let y = r.min.y + r.height() * i as f32 / 4.;
+                        p.line(vec2(r.min.x, y), vec2(r.max.x, y), 1., BLUE_SOFT.fade(0.24));
                     }
-                    if values.is_empty() {
-                        p.text(
-                            r.center(),
-                            Align2::CENTER_CENTER,
-                            if self.monitoring {
-                                "Waiting for Present events"
-                            } else {
-                                "No frame data yet"
-                            },
-                            FontId::proportional(16.),
-                            TEXT_MUTED,
-                        );
-                    } else {
+                    if let Some(m) = metrics {
                         let max = values.iter().copied().fold(16.67, f64::max) * 1.1;
-                        let y = |v: f64| r.bottom() - r.height() * (v / max) as f32;
+                        let y = |v: f64| r.max.y - r.height() * (v / max) as f32;
                         let mut elapsed = 0.;
-                        let mut points = Vec::new();
+                        let mut last = None;
                         for v in values.iter().rev() {
-                            points.push(pos2(
-                                r.right() - r.width() * (elapsed / 60000.) as f32,
-                                y(*v),
-                            ));
+                            let pt = vec2(r.max.x - r.width() * (elapsed / 60000.) as f32, y(*v));
+                            if let Some(prev) = last {
+                                p.line(prev, pt, 1.6, BLUE_SOFT);
+                            }
                             elapsed += v;
+                            last = Some(pt);
                         }
-                        p.add(Shape::line(points, Stroke::new(1.6, BLUE)));
-                        if let Some(m) = metrics {
-                            let low = y(1000. / m.low_1);
-                            p.line_segment(
-                                [pos2(r.left(), low), pos2(r.right(), low)],
-                                (1.5, JADE),
-                            );
-                        }
+                        let low = y(1000. / m.low_1);
+                        p.line(vec2(r.min.x, low), vec2(r.max.x, low), 1.5, JADE_LIGHT);
                     }
-                    ui.horizontal(|ui| {
-                        label(ui, "60 s ago", 13., TEXT_MUTED);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            label(ui, "Now", 13., TEXT_MUTED)
-                        });
+                    ui.caption(if values.is_empty() {
+                        "Waiting for frame data"
+                    } else {
+                        "Last 60 seconds"
                     });
                 });
             });
         });
+        ui.space(8.);
         let temp = self
             .sensor
             .as_ref()
@@ -174,33 +150,28 @@ impl App {
             .as_ref()
             .map(|s| s.clock_mhz)
             .filter(|&v| v >= 0);
-        ui.columns(4, |cols| {
-            for (col, (title, value, unit)) in cols.iter_mut().zip([
-                ("CPU usage", self.cpu_use, "%"),
-                ("GPU usage", self.gpu_use, "%"),
-                ("GPU temp", temp.map(f64::from), "°C"),
-                ("GPU clock", clock.map(f64::from), "MHz"),
-            ]) {
-                card(col, |ui| {
-                    label(ui, title, 15., TEXT_MUTED);
-                    let val = value.map_or("—".into(), |v| format!("{v:.0} {unit}"));
-                    if self.motion && ui.input(|i| i.focused) {
-                        let a = ui.ctx().animate_value_with_time(
-                            Id::unique(title),
-                            value.unwrap_or_default() as f32,
-                            0.18,
-                        );
-                        if (a - value.unwrap_or_default() as f32).abs() > 0.1 {
-                            ui.set_opacity(0.85);
-                        }
-                    }
-                    label(ui, val, 23., TEXT);
-                });
-            }
+        let tiles = [
+            ("CPU usage", self.cpu_use, "%"),
+            ("GPU usage", self.gpu_use, "%"),
+            ("GPU temp", temp.map(f64::from), "°C"),
+            ("GPU clock", clock.map(f64::from), "MHz"),
+        ];
+        ui.grid(4, 12., |ui, i| {
+            let (title, value, unit) = tiles[i];
+            card(ui, |ui| {
+                ui.secondary(title);
+                label(
+                    ui,
+                    value.map_or("—".into(), |v| format!("{v:.0} {unit}")),
+                    24.,
+                    TEXT,
+                );
+            });
         });
+        ui.space(8.);
         card(ui, |ui| {
-            label(ui, "Bottleneck diagnosis", 19., TEXT);
-            label(ui, mozzie_core::diagnosis::advice(None), 16., TEXT_MUTED);
+            ui.subheading("Bottleneck diagnosis");
+            ui.secondary(&mozzie_core::diagnosis::advice(None));
             if self.run.loss > 0 {
                 label(
                     ui,

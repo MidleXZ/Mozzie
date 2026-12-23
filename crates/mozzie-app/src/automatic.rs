@@ -80,12 +80,13 @@ impl App {
     }
 
     pub fn auto_controls(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             let mut on = self.library.auto_boost;
-            if ui.toggle_value(&mut on, "Auto boost").changed() {
+            if ui.toggle(&mut on, "Auto boost").changed() {
                 if on && !self.library.consent_valid() {
                     self.consenting = true;
                     self.page = 2;
+                    ui.ctx.request_relayout();
                 } else {
                     let mut next = self.library.clone();
                     next.auto_boost = on;
@@ -120,6 +121,11 @@ impl App {
                 18.,
                 TEXT,
             );
+        });
+        let Some(game) = self.run.game.clone() else {
+            return;
+        };
+        ui.horizontal(|ui| {
             if self.run.applied && ui.button("Stop boost").clicked() {
                 self.restore();
             }
@@ -158,21 +164,23 @@ impl App {
 
     pub fn games(&mut self, ui: &mut Ui) {
         if let Some(game) = self.run.game.clone() {
-            ui.horizontal(|ui| {
+            card(ui, |ui| {
                 label(ui, format!("Current game: {}", game.name), 20., TEXT);
                 if ui.button("Not a game").clicked() {
                     self.ignore_game(&game.name);
                 }
             });
         } else {
-            ui.label("Waiting for a game to stay fullscreen for five seconds.");
+            card(ui, |ui| {
+                ui.secondary("Waiting for a game to stay fullscreen for five seconds.");
+            });
         }
-        ui.heading("Recent games this session");
+        ui.subheading("Recent games this session");
         for game in self.recent.clone() {
             if self.run.game.as_ref().is_some_and(|g| g.id == game.id) {
                 continue;
             }
-            ui.horizontal(|ui| {
+            card(ui, |ui| {
                 ui.label(&game.name);
                 if ui.button("Not a game").clicked() {
                     self.ignore_game(&game.name);
@@ -181,130 +189,27 @@ impl App {
         }
     }
 
-    pub fn settings(&mut self, ui: &mut Ui) {
-        glass_panel(ui, 16, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.;
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    section_title(ui, "Animate tabs and readings");
-                    label(
-                        ui,
-                        "Smooth transitions when switching tabs or updating readings.",
-                        13.,
-                        TEXT_MUTED,
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    motion_switch(ui, &mut self.motion)
-                });
-            });
-        });
-        glass_panel(ui, 16, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.;
-            section_title(ui, "Privacy");
-            label(
-                ui,
-                "Profiles and recovery data stay on this PC. No telemetry or automatic downloads.",
-                13.,
-                TEXT_MUTED,
-            );
-        });
-        glass_panel(ui, 16, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.;
-            section_title(ui, "Monitoring");
-            label(ui, "Detection and boost work without admin rights. FPS requires administrator access to ETW.", 13., TEXT_MUTED);
-            label(ui, "Frame times cover successful Present calls over the last 60 seconds. A dash means data is unavailable.", 13., TEXT_MUTED);
-            if let Some(adapter) = &self.adapter {
-                label(ui, &adapter.name, 13., TEXT_MUTED);
-            }
-        });
-        glass_panel(ui, 16, |ui| self.ignore_settings(ui));
-    }
-
-    fn ignore_settings(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 8.;
-        section_title(ui, "Ignored applications");
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 80.;
-            ui.add_sized(
-                [width, 36.],
-                TextEdit::singleline(&mut self.ignore_input)
-                    .font(FontId::proportional(13.))
-                    .margin(Margin::symmetric(12, 0))
-                    .align(Align2::LEFT_CENTER)
-                    .min_size(vec2(width, 36.))
-                    .hint_text(RichText::new("application.exe").size(13.).color(TEXT_MUTED)),
-            )
-            .accessible_name("Executable name to ignore");
-            let name = self.ignore_input.trim().to_owned();
-            let valid = name.len() > 4
-                && name.to_ascii_lowercase().ends_with(".exe")
-                && !name.contains(['/', '\\', ':']);
-            if ui
-                .add_enabled(valid, Button::new("Add").min_size(vec2(72., 36.)))
-                .clicked()
-            {
-                self.ignore_game(&name);
-                self.ignore_input.clear();
-            }
-        });
-        ui.spacing_mut().scroll = style::ScrollStyle::solid();
-        ui.spacing_mut().scroll.foreground_color = true;
-        ui.spacing_mut().item_spacing.y = 0.;
-        ui.spacing_mut().interact_size.y = 28.;
+    pub fn ignore_settings(&mut self, ui: &mut Ui) {
+        ui.secondary("Frame monitoring requires administrator access to ETW. Detection and boost work without it.");
+        ui.subheading("Ignored applications");
+        ui.text_edit(&mut self.ignore_input, "application.exe");
+        let name = self.ignore_input.trim().to_owned();
+        let valid = name.len() > 4
+            && name.to_ascii_lowercase().ends_with(".exe")
+            && !name.contains(['/', '\\', ':']);
+        if ui.add_enabled(valid, |ui| ui.button("Add")).clicked() {
+            self.ignore_game(&name);
+            self.ignore_input.clear();
+        }
         let mut remove = None;
-        ScrollArea::vertical()
-            .id_salt("ignored-apps")
-            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .max_height(192.)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for name in &self.library.ignore {
-                    ui.push_id(name, |ui| {
-                        ui.horizontal(|ui| {
-                            let (row, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width() - 40., 32.),
-                                Sense::hover(),
-                            );
-                            ui.painter()
-                                .with_clip_rect(row.intersect(ui.clip_rect()))
-                                .text(
-                                    row.left_center() + vec2(4., 0.),
-                                    Align2::LEFT_CENTER,
-                                    name,
-                                    FontId::proportional(13.),
-                                    TEXT_MUTED,
-                                );
-                            let action = format!("Remove {name} from ignored applications");
-                            let (rect, response) =
-                                ui.allocate_exact_size(vec2(28., 28.), Sense::click());
-                            response
-                                .widget_info(|| WidgetInfo::labeled(Role::Button, true, &action));
-                            let response = response.accessible_name(&action).on_hover_text(&action);
-                            let color = if response.hovered() || response.has_focus() {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    8.,
-                                    (1., DANGER),
-                                    StrokeKind::Inside,
-                                );
-                                DANGER
-                            } else {
-                                TEXT_MUTED
-                            };
-                            for d in [vec2(4., 4.), vec2(4., -4.)] {
-                                ui.painter().line_segment(
-                                    [rect.center() - d, rect.center() + d],
-                                    (1.6, color),
-                                );
-                            }
-                            if response.clicked() {
-                                remove = Some(name.clone());
-                            }
-                        });
-                    });
+        for name in &self.library.ignore {
+            ui.horizontal(|ui| {
+                ui.label(name);
+                if ui.button("Remove").clicked() {
+                    remove = Some(name.clone());
                 }
             });
+        }
         if let Some(name) = remove {
             let mut next = self.library.clone();
             next.ignore.retain(|s| !s.eq_ignore_ascii_case(&name));
